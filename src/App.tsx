@@ -29,6 +29,7 @@ import { AdminPasswordModal } from './components/profile/AdminPasswordModal';
 import { GradebookManager } from './components/gradebook/GradebookManager';
 import { OfficerReportToast } from './components/common/OfficerReportToast';
 import { FirebaseErrorBoundary } from './components/common/FirebaseErrorBoundary';
+import { FooterAdBanner } from './components/common/FooterAdBanner';
 
 const MainAppLayout: React.FC = () => {
   const {
@@ -236,7 +237,7 @@ const MainAppLayout: React.FC = () => {
         </main>
 
         {/* Pedagogical Footer */}
-        <footer className="w-full border-t border-slate-200/90 bg-white py-4 px-4 sm:px-6 text-center text-xs text-slate-500 space-y-1 mb-16 lg:mb-0">
+        <footer className="w-full border-t border-slate-200/90 bg-white py-4 px-4 sm:px-6 text-center text-xs text-slate-500 space-y-1">
           <p className="font-semibold text-slate-800">
             © {new Date().getFullYear()} Quản Lý Lớp Học Số · Trường THPT Quốc Thái (Sở GD&ĐT An Giang)
           </p>
@@ -247,6 +248,9 @@ const MainAppLayout: React.FC = () => {
             </a>
           </p>
         </footer>
+
+        {/* Compact Responsive Commercial Ad Area (Below Footer, Print-Hidden) */}
+        <FooterAdBanner />
       </div>
 
       {/* Mobile Responsive Bottom Navigation */}
