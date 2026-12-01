@@ -1,0 +1,6 @@
+{
+  "name": "Quản lý lớp học số",
+  "description": "Hệ thống quản lý lớp chủ nhiệm THPT, theo dõi chuyên cần, nề nếp, điểm thi đua và kết nối Nhà trường - Phụ huynh - Học sinh.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
