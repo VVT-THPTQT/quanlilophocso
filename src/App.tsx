@@ -30,6 +30,7 @@ import { GradebookManager } from './components/gradebook/GradebookManager';
 import { OfficerReportToast } from './components/common/OfficerReportToast';
 import { FirebaseErrorBoundary } from './components/common/FirebaseErrorBoundary';
 import { FooterAdBanner } from './components/common/FooterAdBanner';
+import { ResourceShowcase } from './components/ResourceShowcase';
 
 const MainAppLayout: React.FC = () => {
   const {
@@ -235,6 +236,9 @@ const MainAppLayout: React.FC = () => {
         <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 min-w-0">
           {renderContent()}
         </main>
+
+        {/* Resources & Learning Tools Showcase */}
+        <ResourceShowcase />
 
         {/* Pedagogical Footer */}
         <footer className="w-full border-t border-slate-200/90 bg-white py-4 px-4 sm:px-6 text-center text-xs text-slate-500 space-y-1">
