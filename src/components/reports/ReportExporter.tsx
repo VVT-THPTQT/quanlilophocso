@@ -5,6 +5,7 @@ import { WeeklyReportService, SCHOOL_MONTHS, generate37WeeksList } from '../../s
 import { WordExportService } from '../../services/wordExportService';
 import { WeeklyReport, MonthlyReport, SemesterEvaluationReport, YearlyEvaluationReport } from '../../types';
 import { DECISION_88_SEMESTERS_CONFIG, DECISION_88_APPEAL_INFO } from '../../services/decision88Service';
+import { getGroupColorStyle, getStudentRankColorStyle } from '../../utils/reportColors';
 import {
   FileSpreadsheet,
   FileText,
@@ -1243,44 +1244,29 @@ export const ReportExporter: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
                 {activeReport.groupScores.map((g) => {
-                  const rankColor =
-                    g.rank === 1
-                      ? 'border-amber-400 bg-amber-50/60'
-                      : g.rank === 2
-                      ? 'border-blue-300 bg-blue-50/50'
-                      : g.rank === 3
-                      ? 'border-slate-300 bg-slate-50'
-                      : 'border-rose-200 bg-rose-50/40';
-
-                  const badgeColor =
-                    g.rank === 1
-                      ? 'bg-amber-500 text-slate-950'
-                      : g.rank === 2
-                      ? 'bg-blue-600 text-white'
-                      : g.rank === 3
-                      ? 'bg-slate-600 text-white'
-                      : 'bg-rose-600 text-white';
+                  const groupColor = getGroupColorStyle(g.group);
+                  const rankStyle = getStudentRankColorStyle(g.rank);
 
                   return (
                     <div
                       key={g.group}
-                      className={`p-4 rounded-2xl border ${rankColor} shadow-xs flex flex-col justify-between space-y-2.5`}
+                      className={`p-4 rounded-2xl border ${groupColor.cardClass} shadow-xs flex flex-col justify-between space-y-2.5`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-black text-slate-900 text-sm">{g.group}</span>
+                        <span className={`font-black text-sm ${groupColor.titleClass}`}>{g.group}</span>
                         <span
-                          className={`w-6 h-6 rounded-full flex items-center justify-center font-black text-xs ${badgeColor}`}
+                          className={`w-6 h-6 rounded-full flex items-center justify-center text-xs ${rankStyle.badgeClass}`}
                         >
                           #{g.rank}
                         </span>
                       </div>
 
                       <div className="flex items-baseline justify-between pt-1 border-t border-slate-200/60">
-                        <span className="text-slate-500 font-semibold text-[11px]">Điểm thi đua:</span>
-                        <span className="text-base font-black text-slate-900">{g.score} đ</span>
+                        <span className="text-slate-600 font-semibold text-[11px]">Điểm thi đua:</span>
+                        <span className={`text-base font-black ${groupColor.titleClass}`}>{g.score} đ</span>
                       </div>
 
-                      <div className="flex items-center justify-between text-[10px] text-slate-600">
+                      <div className="flex items-center justify-between text-[10px] text-slate-700">
                         <span>Vi phạm: {g.violationsCount}</span>
                         <span>Khen thưởng: +{g.achievementsCount}</span>
                       </div>
@@ -1402,14 +1388,8 @@ export const ReportExporter: React.FC = () => {
                     <tbody className="divide-y divide-slate-100">
                       {filteredStudentScores.map((s) => {
                         const isExpanded = expandedStudentId === s.studentId;
-                        const rankBadgeClass =
-                          s.rank === 1
-                            ? 'bg-amber-500 text-slate-950 font-black'
-                            : s.rank <= 3
-                            ? 'bg-blue-600 text-white font-black'
-                            : s.rank <= 10
-                            ? 'bg-indigo-100 text-indigo-800 font-bold'
-                            : 'bg-slate-100 text-slate-600 font-semibold';
+                        const groupColor = getGroupColorStyle(s.group);
+                        const rankStyle = getStudentRankColorStyle(s.rank);
 
                         const scoreBadgeClass =
                           s.weeklyScore >= 90
@@ -1432,18 +1412,18 @@ export const ReportExporter: React.FC = () => {
                         return (
                           <React.Fragment key={s.studentId}>
                             <tr
-                              className={`hover:bg-blue-50/40 transition-colors ${
-                                isExpanded ? 'bg-blue-50/60' : ''
+                              className={`transition-colors ${
+                                isExpanded ? 'bg-blue-50/70' : groupColor.rowBgClass
                               }`}
                             >
                               <td className="py-2.5 px-3 text-center">
                                 <span
-                                  className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs ${rankBadgeClass}`}
+                                  className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-xs ${rankStyle.badgeClass}`}
                                 >
                                   {s.rank}
                                 </span>
                               </td>
-                              <td className="py-2.5 px-4">
+                              <td className={`py-2.5 px-4 ${rankStyle.rowTintClass}`}>
                                 <div className="flex items-center gap-2.5">
                                   {s.avatar ? (
                                     <img
@@ -1452,22 +1432,24 @@ export const ReportExporter: React.FC = () => {
                                       className="w-7 h-7 rounded-full object-cover ring-1 ring-slate-200 shrink-0"
                                     />
                                   ) : (
-                                    <div className="w-7 h-7 rounded-full bg-blue-100 text-blue-700 font-bold text-[10px] flex items-center justify-center shrink-0">
+                                    <div className={`w-7 h-7 rounded-full font-bold text-[10px] flex items-center justify-center shrink-0 ${rankStyle.badgeClass}`}>
                                       {s.fullName.slice(-2)}
                                     </div>
                                   )}
                                   <div className="min-w-0">
-                                    <div className="font-bold text-slate-900 truncate">
+                                    <div className={`truncate ${rankStyle.nameTextClass}`}>
                                       {s.fullName}
                                     </div>
-                                    <div className="text-[10px] text-slate-400 font-mono">
+                                    <div className="text-[10px] text-slate-500 font-mono">
                                       {s.studentCode} • {s.gender}
                                     </div>
                                   </div>
                                 </div>
                               </td>
-                              <td className="py-2.5 px-3 text-center font-semibold text-slate-600 whitespace-nowrap">
-                                {s.group}
+                              <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                                <span className={`inline-block px-2 py-0.5 rounded-full text-[11px] ${groupColor.badgeClass}`}>
+                                  {s.group}
+                                </span>
                               </td>
                               <td className="py-2.5 px-3 text-center font-semibold text-slate-500">
                                 100đ
@@ -2411,6 +2393,9 @@ export const ReportExporter: React.FC = () => {
                               </span>
                             );
 
+                          const groupColor = getGroupColorStyle(s.group);
+                          const rankStyle = getStudentRankColorStyle(s.rank);
+
                           return (
                             <React.Fragment key={s.studentId || idx}>
                               <tr
@@ -2420,22 +2405,26 @@ export const ReportExporter: React.FC = () => {
                                     : null
                                 }
                                 className={`transition-colors cursor-pointer ${
-                                  isExpanded ? 'bg-indigo-50/60' : 'hover:bg-slate-50/90'
+                                  isExpanded ? 'bg-indigo-50/70' : groupColor.rowBgClass
                                 }`}
                               >
                                 {/* STT */}
-                                <td className="py-2.5 px-3 text-center font-bold text-slate-500 border-r border-slate-100">
-                                  {monthlySortMode === 'score' ? s.rank : s.rosterIndex}
+                                <td className="py-2.5 px-3 text-center font-bold border-r border-slate-100">
+                                  <span className={`inline-flex items-center justify-center min-w-6 h-6 px-1.5 rounded-full text-xs ${rankStyle.badgeClass}`}>
+                                    {monthlySortMode === 'score' ? s.rank : s.rosterIndex}
+                                  </span>
                                 </td>
 
                                 {/* Họ và tên */}
-                                <td className="py-2.5 px-4 font-bold text-slate-900 border-r border-slate-100">
+                                <td className={`py-2.5 px-4 border-r border-slate-100 ${rankStyle.rowTintClass}`}>
                                   <div className="flex items-center gap-1.5">
-                                    <span className="text-slate-900">{s.fullName}</span>
+                                    <span className={rankStyle.nameTextClass}>{s.fullName}</span>
                                     {s.rank === 1 && <Crown className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" />}
                                   </div>
-                                  <div className="text-[10px] text-slate-400 font-mono font-medium">
-                                    {s.studentCode} • <span className="text-indigo-600 font-semibold">{s.group}</span>
+                                  <div className="text-[10px] text-slate-500 font-mono font-medium flex items-center gap-1.5 mt-0.5">
+                                    <span>{s.studentCode}</span>
+                                    <span>•</span>
+                                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${groupColor.badgeClass}`}>{s.group}</span>
                                   </div>
                                 </td>
 
@@ -2625,48 +2614,40 @@ export const ReportExporter: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   {activeMonthlyReport.groupScores.map((g) => {
                     const isFirst = g.rank === 1;
+                    const groupColor = getGroupColorStyle(g.group);
+                    const rankStyle = getStudentRankColorStyle(g.rank);
                     return (
                       <div
                         key={g.group}
-                        className={`p-5 rounded-2xl border transition-all ${
-                          isFirst
-                            ? 'bg-linear-to-b from-amber-50 to-white border-amber-300 ring-2 ring-amber-400/40 shadow-sm'
-                            : 'bg-white border-slate-200 shadow-2xs'
+                        className={`p-5 rounded-2xl border transition-all ${groupColor.cardClass} ${
+                          isFirst ? 'ring-2 ring-amber-400/50 shadow-sm' : 'shadow-2xs'
                         }`}
                       >
                         <div className="flex items-center justify-between mb-3">
                           <span
-                            className={`inline-flex items-center justify-center w-7 h-7 rounded-full text-xs font-black ${
-                              isFirst
-                                ? 'bg-amber-400 text-slate-950'
-                                : g.rank === 2
-                                ? 'bg-slate-300 text-slate-900'
-                                : g.rank === 3
-                                ? 'bg-amber-600 text-white'
-                                : 'bg-slate-100 text-slate-600'
-                            }`}
+                            className={`inline-flex items-center justify-center w-7 h-7 rounded-full text-xs ${rankStyle.badgeClass}`}
                           >
                             #{g.rank}
                           </span>
-                          <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                          <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${rankStyle.badgeClass}`}>
                             {isFirst ? '🏆 Dẫn đầu tháng' : `Hạng ${g.rank}`}
                           </span>
                         </div>
 
-                        <h4 className="text-lg font-black text-slate-900">{g.group}</h4>
-                        <div className="text-2xl font-black text-indigo-700 my-2">
+                        <h4 className={`text-lg font-black ${groupColor.titleClass}`}>{g.group}</h4>
+                        <div className={`text-2xl font-black my-2 ${groupColor.titleClass}`}>
                           {g.score}
-                          <span className="text-xs font-bold text-slate-500 ml-1">điểm TB</span>
+                          <span className="text-xs font-bold text-slate-600 ml-1">điểm TB</span>
                         </div>
 
-                        <div className="pt-3 border-t border-slate-100 space-y-1 text-xs text-slate-600 font-medium">
+                        <div className="pt-3 border-t border-slate-200/70 space-y-1 text-xs text-slate-700 font-medium">
                           <div className="flex justify-between">
                             <span>Lượt vi phạm:</span>
                             <strong className="text-rose-600">{g.violationsCount} lượt</strong>
                           </div>
                           <div className="flex justify-between">
                             <span>Lượt khen thưởng:</span>
-                            <strong className="text-emerald-600">{g.achievementsCount} lượt</strong>
+                            <strong className="text-emerald-700">{g.achievementsCount} lượt</strong>
                           </div>
                           <div className="flex justify-between pt-1">
                             <span>Xếp loại thi đua:</span>
@@ -3222,14 +3203,23 @@ export const ReportExporter: React.FC = () => {
                       ? 'bg-amber-100 text-amber-800 border-amber-300 font-bold'
                       : 'bg-rose-100 text-rose-800 border-rose-300 font-black';
 
+                  const groupColor = getGroupColorStyle(s.group);
+                  const rankStyle = getStudentRankColorStyle(s.rank);
+
                   return (
-                    <tr key={s.studentId} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-2.5 px-3 text-center font-bold text-slate-500">
-                        {s.rank === 1 ? '🥇' : s.rank === 2 ? '🥈' : s.rank === 3 ? '🥉' : s.rank}
+                    <tr key={s.studentId} className={`transition-colors ${groupColor.rowBgClass}`}>
+                      <td className="py-2.5 px-3 text-center">
+                        <span className={`inline-flex items-center justify-center min-w-6 h-6 px-1.5 rounded-full text-xs ${rankStyle.badgeClass}`}>
+                          {s.rank === 1 ? '🥇' : s.rank === 2 ? '🥈' : s.rank === 3 ? '🥉' : s.rank}
+                        </span>
                       </td>
                       <td className="py-2.5 px-3 font-mono text-slate-600 font-bold">{s.studentCode}</td>
-                      <td className="py-2.5 px-4 font-black text-slate-900">{s.fullName}</td>
-                      <td className="py-2.5 px-3 text-center font-semibold text-slate-600">{s.group}</td>
+                      <td className={`py-2.5 px-4 ${rankStyle.rowTintClass} ${rankStyle.nameTextClass}`}>{s.fullName}</td>
+                      <td className="py-2.5 px-3 text-center">
+                        <span className={`inline-block px-2 py-0.5 rounded-full text-[11px] ${groupColor.badgeClass}`}>
+                          {s.group}
+                        </span>
+                      </td>
                       {s.monthlyScores.map((m) => (
                         <td key={m.monthNumber} className="py-2.5 px-3 text-center font-bold text-slate-700">
                           {m.score}đ
@@ -3452,14 +3442,23 @@ export const ReportExporter: React.FC = () => {
                       ? 'bg-amber-100 text-amber-800 border-amber-300 font-bold'
                       : 'bg-rose-100 text-rose-800 border-rose-300 font-black';
 
+                  const groupColor = getGroupColorStyle(s.group);
+                  const rankStyle = getStudentRankColorStyle(s.rank);
+
                   return (
-                    <tr key={s.studentId} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-2.5 px-3 text-center font-bold text-slate-500">
-                        {s.rank === 1 ? '🥇' : s.rank === 2 ? '🥈' : s.rank === 3 ? '🥉' : s.rank}
+                    <tr key={s.studentId} className={`transition-colors ${groupColor.rowBgClass}`}>
+                      <td className="py-2.5 px-3 text-center">
+                        <span className={`inline-flex items-center justify-center min-w-6 h-6 px-1.5 rounded-full text-xs ${rankStyle.badgeClass}`}>
+                          {s.rank === 1 ? '🥇' : s.rank === 2 ? '🥈' : s.rank === 3 ? '🥉' : s.rank}
+                        </span>
                       </td>
                       <td className="py-2.5 px-3 font-mono text-slate-600 font-bold">{s.studentCode}</td>
-                      <td className="py-2.5 px-4 font-black text-slate-900">{s.fullName}</td>
-                      <td className="py-2.5 px-3 text-center font-semibold text-slate-600">{s.group}</td>
+                      <td className={`py-2.5 px-4 ${rankStyle.rowTintClass} ${rankStyle.nameTextClass}`}>{s.fullName}</td>
+                      <td className="py-2.5 px-3 text-center">
+                        <span className={`inline-block px-2 py-0.5 rounded-full text-[11px] ${groupColor.badgeClass}`}>
+                          {s.group}
+                        </span>
+                      </td>
                       <td className="py-2.5 px-3 text-center font-bold text-slate-700">{s.sem1AvgScore}đ</td>
                       <td className="py-2.5 px-3 text-center">
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">

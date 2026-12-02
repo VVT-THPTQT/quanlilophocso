@@ -14,6 +14,7 @@ import {
   convertInchesToTwip,
 } from 'docx';
 import { WeeklyReport, MonthlyReport, Student, ClassInfo, School, StudentWeeklyScore, AttendanceRecord } from '../types';
+import { getGroupColorStyle, getStudentRankColorStyle } from '../utils/reportColors';
 
 // Helper to create table headers
 function createTableHeaderCell(text: string, widthPercent: number) {
@@ -759,19 +760,22 @@ export const WordExportService = {
       }
       const noteStr = notesList.length > 0 ? notesList.join('; ') : 'Nề nếp tốt, không vi phạm';
 
+      const groupColor = getGroupColorStyle(s.group);
+      const rankStyle = getStudentRankColorStyle(s.rank);
+
       return new TableRow({
         children: [
-          createTableCell((idx + 1).toString(), 5, AlignmentType.CENTER),
-          createTableCell(s.rank.toString(), 6, AlignmentType.CENTER),
-          createTableCell(s.studentCode, 8, AlignmentType.CENTER),
-          createTableCell(s.fullName, 22, AlignmentType.LEFT, true),
-          createTableCell(s.group, 6, AlignmentType.CENTER),
-          createTableCell(s.baseScore.toString(), 6, AlignmentType.CENTER),
-          createTableCell(s.deductions > 0 ? `-${s.deductions}` : '0', 8, AlignmentType.CENTER),
-          createTableCell(s.bonuses > 0 ? `+${s.bonuses}` : '0', 9, AlignmentType.CENTER),
-          createTableCell(`${s.weeklyScore}đ`, 9, AlignmentType.CENTER, true),
-          createTableCell(s.rating, 9, AlignmentType.CENTER),
-          createTableCell(noteStr, 12, AlignmentType.LEFT),
+          createTableCell((idx + 1).toString(), { widthPercent: 5, align: AlignmentType.CENTER, bg: groupColor.bgHex }),
+          createTableCell(s.rank.toString(), { widthPercent: 6, align: AlignmentType.CENTER, bold: true, bg: rankStyle.badgeBgHex, color: rankStyle.badgeTextHex }),
+          createTableCell(s.studentCode, { widthPercent: 8, align: AlignmentType.CENTER, bg: groupColor.bgHex }),
+          createTableCell(s.fullName, { widthPercent: 22, align: AlignmentType.LEFT, bold: true, bg: rankStyle.bgHex, color: rankStyle.textHex }),
+          createTableCell(s.group, { widthPercent: 6, align: AlignmentType.CENTER, bold: true, bg: groupColor.accentBgHex, color: groupColor.textHex }),
+          createTableCell(s.baseScore.toString(), { widthPercent: 6, align: AlignmentType.CENTER, bg: groupColor.bgHex }),
+          createTableCell(s.deductions > 0 ? `-${s.deductions}` : '0', { widthPercent: 8, align: AlignmentType.CENTER, bold: s.deductions > 0, color: s.deductions > 0 ? 'B91C1C' : '334155', bg: groupColor.bgHex }),
+          createTableCell(s.bonuses > 0 ? `+${s.bonuses}` : '0', { widthPercent: 9, align: AlignmentType.CENTER, bold: s.bonuses > 0, color: s.bonuses > 0 ? '047857' : '334155', bg: groupColor.bgHex }),
+          createTableCell(`${s.weeklyScore}đ`, { widthPercent: 9, align: AlignmentType.CENTER, bold: true, bg: rankStyle.bgHex, color: rankStyle.textHex }),
+          createTableCell(s.rating, { widthPercent: 9, align: AlignmentType.CENTER, bold: true, bg: groupColor.bgHex, color: groupColor.textHex }),
+          createTableCell(noteStr, { widthPercent: 12, align: AlignmentType.LEFT, bg: groupColor.bgHex }),
         ],
       });
     });
@@ -779,14 +783,16 @@ export const WordExportService = {
     // 4 Groups Table Rows
     const groupTableRows = report.groupScores.map((g) => {
       const evalText = g.rank === 1 ? 'Xuất sắc (Hạng 1)' : g.rank === 2 ? 'Tốt (Hạng 2)' : g.rank === 3 ? 'Khá (Hạng 3)' : 'Cần cố gắng (Hạng 4)';
+      const groupColor = getGroupColorStyle(g.group);
+      const rankStyle = getStudentRankColorStyle(g.rank);
       return new TableRow({
         children: [
-          createTableCell(g.rank.toString(), 10, AlignmentType.CENTER),
-          createTableCell(g.group, 25, AlignmentType.LEFT, true),
-          createTableCell(`${g.score} điểm`, 20, AlignmentType.CENTER, true),
-          createTableCell(g.violationsCount.toString(), 15, AlignmentType.CENTER),
-          createTableCell(g.achievementsCount.toString(), 15, AlignmentType.CENTER),
-          createTableCell(evalText, 15, AlignmentType.CENTER),
+          createTableCell(g.rank.toString(), { widthPercent: 10, align: AlignmentType.CENTER, bold: true, bg: rankStyle.badgeBgHex, color: rankStyle.badgeTextHex }),
+          createTableCell(g.group, { widthPercent: 25, align: AlignmentType.LEFT, bold: true, bg: groupColor.accentBgHex, color: groupColor.textHex }),
+          createTableCell(`${g.score} điểm`, { widthPercent: 20, align: AlignmentType.CENTER, bold: true, bg: groupColor.bgHex, color: groupColor.textHex }),
+          createTableCell(g.violationsCount.toString(), { widthPercent: 15, align: AlignmentType.CENTER, bg: groupColor.bgHex }),
+          createTableCell(g.achievementsCount.toString(), { widthPercent: 15, align: AlignmentType.CENTER, bg: groupColor.bgHex }),
+          createTableCell(evalText, { widthPercent: 15, align: AlignmentType.CENTER, bold: true, bg: groupColor.bgHex, color: groupColor.textHex }),
         ],
       });
     });
@@ -863,17 +869,18 @@ export const WordExportService = {
                 ? 'Nhắc nhở nề nếp đầu giờ, trừ điểm tổ'
                 : 'Đã nhận đơn xin phép của phụ huynh';
 
+            const attGroupColor = getGroupColorStyle(item.group);
             return new TableRow({
               children: [
-                createTableCell((idx + 1).toString(), 5, AlignmentType.CENTER),
-                createTableCell(`${item.date} (${sessionText})`, 15, AlignmentType.CENTER),
-                createTableCell(item.studentCode, 10, AlignmentType.CENTER),
-                createTableCell(item.studentName, 20, AlignmentType.LEFT, true),
-                createTableCell(item.group, 8, AlignmentType.CENTER),
-                createTableCell(statusText, 15, AlignmentType.CENTER),
-                createTableCell(item.reason || 'Theo quy chế QĐ 88', 15, AlignmentType.LEFT),
-                createTableCell(penaltyText, 6, AlignmentType.CENTER, true),
-                createTableCell(teacherAction, 16, AlignmentType.LEFT),
+                createTableCell((idx + 1).toString(), { widthPercent: 5, align: AlignmentType.CENTER, bg: attGroupColor.bgHex }),
+                createTableCell(`${item.date} (${sessionText})`, { widthPercent: 15, align: AlignmentType.CENTER, bg: attGroupColor.bgHex }),
+                createTableCell(item.studentCode, { widthPercent: 10, align: AlignmentType.CENTER, bg: attGroupColor.bgHex }),
+                createTableCell(item.studentName, { widthPercent: 20, align: AlignmentType.LEFT, bold: true, bg: attGroupColor.bgHex }),
+                createTableCell(item.group, { widthPercent: 8, align: AlignmentType.CENTER, bold: true, bg: attGroupColor.accentBgHex, color: attGroupColor.textHex }),
+                createTableCell(statusText, { widthPercent: 15, align: AlignmentType.CENTER, bg: attGroupColor.bgHex }),
+                createTableCell(item.reason || 'Theo quy chế QĐ 88', { widthPercent: 15, align: AlignmentType.LEFT, bg: attGroupColor.bgHex }),
+                createTableCell(penaltyText, { widthPercent: 6, align: AlignmentType.CENTER, bold: true, color: 'B91C1C', bg: attGroupColor.bgHex }),
+                createTableCell(teacherAction, { widthPercent: 16, align: AlignmentType.LEFT, bg: attGroupColor.bgHex }),
               ],
             });
           });
@@ -1258,19 +1265,22 @@ export const WordExportService = {
       }
       const noteStr = notesList.length > 0 ? notesList.join('; ') : 'Nề nếp tốt, không vi phạm';
 
+      const groupColor = getGroupColorStyle(s.group);
+      const rankStyle = getStudentRankColorStyle(s.rank || idx + 1);
+
       return new TableRow({
         children: [
-          createTableCell((idx + 1).toString(), 5, AlignmentType.CENTER),
-          createTableCell(s.fullName, 22, AlignmentType.LEFT, true),
-          createTableCell(dobText, 11, AlignmentType.CENTER),
-          createTableCell(genderText, 6, AlignmentType.CENTER),
-          createTableCell(s.group, 6, AlignmentType.CENTER),
-          createTableCell(s.baseScore.toString(), 6, AlignmentType.CENTER),
-          createTableCell(s.bonuses > 0 ? `+${s.bonuses}` : '0', 8, AlignmentType.CENTER),
-          createTableCell(s.deductions > 0 ? `-${s.deductions}` : '0', 8, AlignmentType.CENTER),
-          createTableCell(`${s.weeklyScore}đ`, 9, AlignmentType.CENTER, true),
-          createTableCell(s.rating, 8, AlignmentType.CENTER),
-          createTableCell(noteStr, 11, AlignmentType.LEFT),
+          createTableCell((idx + 1).toString(), { widthPercent: 5, align: AlignmentType.CENTER, bold: true, bg: rankStyle.badgeBgHex, color: rankStyle.badgeTextHex }),
+          createTableCell(s.fullName, { widthPercent: 22, align: AlignmentType.LEFT, bold: true, bg: rankStyle.bgHex, color: rankStyle.textHex }),
+          createTableCell(dobText, { widthPercent: 11, align: AlignmentType.CENTER, bg: groupColor.bgHex }),
+          createTableCell(genderText, { widthPercent: 6, align: AlignmentType.CENTER, bg: groupColor.bgHex }),
+          createTableCell(s.group, { widthPercent: 6, align: AlignmentType.CENTER, bold: true, bg: groupColor.accentBgHex, color: groupColor.textHex }),
+          createTableCell(s.baseScore.toString(), { widthPercent: 6, align: AlignmentType.CENTER, bg: groupColor.bgHex }),
+          createTableCell(s.bonuses > 0 ? `+${s.bonuses}` : '0', { widthPercent: 8, align: AlignmentType.CENTER, bold: s.bonuses > 0, color: s.bonuses > 0 ? '047857' : '334155', bg: groupColor.bgHex }),
+          createTableCell(s.deductions > 0 ? `-${s.deductions}` : '0', { widthPercent: 8, align: AlignmentType.CENTER, bold: s.deductions > 0, color: s.deductions > 0 ? 'B91C1C' : '334155', bg: groupColor.bgHex }),
+          createTableCell(`${s.weeklyScore}đ`, { widthPercent: 9, align: AlignmentType.CENTER, bold: true, bg: rankStyle.bgHex, color: rankStyle.textHex }),
+          createTableCell(s.rating, { widthPercent: 8, align: AlignmentType.CENTER, bold: true, bg: groupColor.bgHex, color: groupColor.textHex }),
+          createTableCell(noteStr, { widthPercent: 11, align: AlignmentType.LEFT, bg: groupColor.bgHex }),
         ],
       });
     });
@@ -1278,14 +1288,16 @@ export const WordExportService = {
     // 4 Groups Table Rows
     const groupTableRows = report.groupScores.map((g) => {
       const evalText = g.rank === 1 ? 'Xuất sắc (Hạng 1)' : g.rank === 2 ? 'Tốt (Hạng 2)' : g.rank === 3 ? 'Khá (Hạng 3)' : 'Cần cố gắng (Hạng 4)';
+      const groupColor = getGroupColorStyle(g.group);
+      const rankStyle = getStudentRankColorStyle(g.rank);
       return new TableRow({
         children: [
-          createTableCell(g.rank.toString(), 10, AlignmentType.CENTER),
-          createTableCell(g.group, 25, AlignmentType.LEFT, true),
-          createTableCell(`${g.score} điểm`, 20, AlignmentType.CENTER, true),
-          createTableCell(g.violationsCount.toString(), 15, AlignmentType.CENTER),
-          createTableCell(g.achievementsCount.toString(), 15, AlignmentType.CENTER),
-          createTableCell(evalText, 15, AlignmentType.CENTER),
+          createTableCell(g.rank.toString(), { widthPercent: 10, align: AlignmentType.CENTER, bold: true, bg: rankStyle.badgeBgHex, color: rankStyle.badgeTextHex }),
+          createTableCell(g.group, { widthPercent: 25, align: AlignmentType.LEFT, bold: true, bg: groupColor.accentBgHex, color: groupColor.textHex }),
+          createTableCell(`${g.score} điểm`, { widthPercent: 20, align: AlignmentType.CENTER, bold: true, bg: groupColor.bgHex, color: groupColor.textHex }),
+          createTableCell(g.violationsCount.toString(), { widthPercent: 15, align: AlignmentType.CENTER, bg: groupColor.bgHex }),
+          createTableCell(g.achievementsCount.toString(), { widthPercent: 15, align: AlignmentType.CENTER, bg: groupColor.bgHex }),
+          createTableCell(evalText, { widthPercent: 15, align: AlignmentType.CENTER, bold: true, bg: groupColor.bgHex, color: groupColor.textHex }),
         ],
       });
     });
@@ -1362,17 +1374,18 @@ export const WordExportService = {
                 ? 'Nhắc nhở nề nếp đầu giờ, trừ điểm tổ'
                 : 'Đã nhận đơn xin phép của phụ huynh';
 
+            const attGroupColor = getGroupColorStyle(item.group);
             return new TableRow({
               children: [
-                createTableCell((idx + 1).toString(), 5, AlignmentType.CENTER),
-                createTableCell(`${item.date} (${sessionText})`, 15, AlignmentType.CENTER),
-                createTableCell(item.studentCode, 10, AlignmentType.CENTER),
-                createTableCell(item.studentName, 20, AlignmentType.LEFT, true),
-                createTableCell(item.group, 8, AlignmentType.CENTER),
-                createTableCell(statusText, 15, AlignmentType.CENTER),
-                createTableCell(item.reason || 'Theo quy chế QĐ 88', 15, AlignmentType.LEFT),
-                createTableCell(penaltyText, 6, AlignmentType.CENTER, true),
-                createTableCell(teacherAction, 16, AlignmentType.LEFT),
+                createTableCell((idx + 1).toString(), { widthPercent: 5, align: AlignmentType.CENTER, bg: attGroupColor.bgHex }),
+                createTableCell(`${item.date} (${sessionText})`, { widthPercent: 15, align: AlignmentType.CENTER, bg: attGroupColor.bgHex }),
+                createTableCell(item.studentCode, { widthPercent: 10, align: AlignmentType.CENTER, bg: attGroupColor.bgHex }),
+                createTableCell(item.studentName, { widthPercent: 20, align: AlignmentType.LEFT, bold: true, bg: attGroupColor.bgHex }),
+                createTableCell(item.group, { widthPercent: 8, align: AlignmentType.CENTER, bold: true, bg: attGroupColor.accentBgHex, color: attGroupColor.textHex }),
+                createTableCell(statusText, { widthPercent: 15, align: AlignmentType.CENTER, bg: attGroupColor.bgHex }),
+                createTableCell(item.reason || 'Theo quy chế QĐ 88', { widthPercent: 15, align: AlignmentType.LEFT, bg: attGroupColor.bgHex }),
+                createTableCell(penaltyText, { widthPercent: 6, align: AlignmentType.CENTER, bold: true, color: 'B91C1C', bg: attGroupColor.bgHex }),
+                createTableCell(teacherAction, { widthPercent: 16, align: AlignmentType.LEFT, bg: attGroupColor.bgHex }),
               ],
             });
           });

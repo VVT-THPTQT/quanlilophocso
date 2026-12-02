@@ -30,9 +30,9 @@ const MY_RESOURCES: ResourceItem[] = [
   {
     id: 'hoc-lieu-so',
     tag: 'Học liệu tương tác',
-    title: 'Phòng Thí Nghiệm & Mô Phỏng Số',
+    title: 'Đấu Trường Toán Học & Tương Tác Trực Tiếp',
     description: 'Bài giảng tương tác, hình vẽ trực quan và mô phỏng thực tế hỗ trợ học sinh tự học.',
-    url: 'https://link-hoc-lieu-cua-thay.vercel.app',
+    url: 'https://tr-ch-i-to-n-h-c.vercel.app/',
     buttonText: 'Khám phá ngay',
   },
 ];

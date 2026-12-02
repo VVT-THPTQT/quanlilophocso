@@ -1,8 +1,9 @@
-import * as XLSX from 'xlsx';
+import XLSX from 'xlsx-js-style';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Student, AttendanceRecord, Violation, Achievement, CompetitionLog, ClassInfo, School } from '../types';
 import { getStudentStatsMap, sortStudentsByDisciplineAndBonus } from '../utils/studentRanking';
+import { getGroupColorStyle, getStudentRankColorStyle, styleExcelWorksheet } from '../utils/reportColors';
 
 // Helper to prevent Excel cell length limit exceeded (> 32767 chars)
 const safeCell = (val: any): any => {
@@ -58,6 +59,11 @@ export const ExportService = {
       { wch: 30 }, // Ghi chú
     ];
     worksheet['!cols'] = colWidths;
+    styleExcelWorksheet(worksheet, {
+      groupColIndex: 5,
+      rowGroups: students.map((s) => s.group),
+      colorWholeRowByGroup: true,
+    });
 
     XLSX.writeFile(workbook, `Danh_Sach_Lop_${classInfo.name}_${school.code}.xlsx`);
   },
@@ -87,6 +93,11 @@ export const ExportService = {
     });
 
     const worksheet = XLSX.utils.json_to_sheet(data);
+    styleExcelWorksheet(worksheet, {
+      groupColIndex: 3,
+      rowGroups: attendanceRecords.map((r) => studentMap.get(r.studentId)?.group),
+      colorWholeRowByGroup: true,
+    });
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, `DiemDanh_${dateStr}`);
     XLSX.writeFile(workbook, `Diem_Danh_Lop_${classInfo.name}_${dateStr}.xlsx`);
@@ -135,6 +146,21 @@ export const ExportService = {
     const workbook = XLSX.utils.book_new();
     const ws1 = XLSX.utils.json_to_sheet(leaderboardData);
     const ws2 = XLSX.utils.json_to_sheet(logsData);
+    styleExcelWorksheet(ws1, {
+      rankColIndex: 0,
+      nameColIndex: 2,
+      groupColIndex: 3,
+      rowGroups: sorted.map((s) => s.group),
+      rowRanks: sorted.map((_, idx) => idx + 1),
+      colorWholeRowByGroup: true,
+    });
+    if (logs.length > 0) {
+      styleExcelWorksheet(ws2, {
+        groupColIndex: 3,
+        rowGroups: logs.map((l) => l.group),
+        colorWholeRowByGroup: true,
+      });
+    }
     
     XLSX.utils.book_append_sheet(workbook, ws1, 'Bang_Xep_Hang');
     XLSX.utils.book_append_sheet(workbook, ws2, 'Lich_Su_Thi_Dua');
@@ -171,6 +197,20 @@ export const ExportService = {
     const workbook = XLSX.utils.book_new();
     const wsVio = XLSX.utils.json_to_sheet(vioData);
     const wsAch = XLSX.utils.json_to_sheet(achData);
+    if (violations.length > 0) {
+      styleExcelWorksheet(wsVio, {
+        groupColIndex: 3,
+        rowGroups: violations.map((v) => v.group),
+        colorWholeRowByGroup: true,
+      });
+    }
+    if (achievements.length > 0) {
+      styleExcelWorksheet(wsAch, {
+        groupColIndex: 3,
+        rowGroups: achievements.map((a) => a.group),
+        colorWholeRowByGroup: true,
+      });
+    }
 
     XLSX.utils.book_append_sheet(workbook, wsVio, 'Vi_Pham');
     XLSX.utils.book_append_sheet(workbook, wsAch, 'Thanh_Tich');
@@ -253,10 +293,29 @@ export const ExportService = {
       startY: finalY + 14,
       head: [['Hạng', 'Mã HS', 'Họ và Tên', 'Phái', 'Tổ', 'Điểm', 'Trạng Thái']],
       body: tableData,
-      theme: 'striped',
+      theme: 'grid',
       headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold' },
       styles: { fontSize: 8.5 },
-      alternateRowStyles: { fillColor: [248, 250, 252] },
+      didParseCell: (data) => {
+        if (data.section !== 'body') return;
+        const st = sorted[data.row.index];
+        if (!st) return;
+        const groupColor = getGroupColorStyle(st.group);
+        const rankStyle = getStudentRankColorStyle(data.row.index + 1);
+        data.cell.styles.fillColor = groupColor.bgRgb;
+        if (data.column.index === 0) {
+          data.cell.styles.fillColor = rankStyle.badgeBgRgb;
+          data.cell.styles.textColor = rankStyle.badgeTextRgb;
+          data.cell.styles.fontStyle = 'bold';
+        } else if (data.column.index === 2 || data.column.index === 5) {
+          data.cell.styles.fillColor = rankStyle.bgRgb;
+          data.cell.styles.textColor = rankStyle.textRgb;
+          data.cell.styles.fontStyle = 'bold';
+        } else if (data.column.index === 4) {
+          data.cell.styles.textColor = groupColor.textRgb;
+          data.cell.styles.fontStyle = 'bold';
+        }
+      },
     });
 
     // Signatures

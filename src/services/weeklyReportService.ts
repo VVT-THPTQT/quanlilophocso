@@ -1,4 +1,4 @@
-import * as XLSX from 'xlsx';
+import XLSX from 'xlsx-js-style';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
@@ -20,6 +20,11 @@ import {
 import { StorageService } from './storage';
 import { ensureVietnameseFonts } from '../utils/pdfFont';
 import { sortRecordsByEventDate } from '../utils/dateSort';
+import {
+  getGroupColorStyle,
+  getStudentRankColorStyle,
+  styleExcelWorksheet,
+} from '../utils/reportColors';
 import {
   evaluateConductQD88,
   evaluateSemesterConductQD88,
@@ -996,6 +1001,43 @@ export class WeeklyReportService {
     const wsVio = XLSX.utils.json_to_sheet(vioData.length > 0 ? vioData : [{ 'Thông báo': 'Không có vi phạm trong tuần này' }]);
     const wsAch = XLSX.utils.json_to_sheet(achData.length > 0 ? achData : [{ 'Thông báo': 'Không có thành tích đột xuất trong tuần này' }]);
 
+    styleExcelWorksheet(wsStudents, {
+      groupColIndex: 5,
+      rankColIndex: 1,
+      nameColIndex: 3,
+      rowGroups: studentScores.map((s) => s.group),
+      rowRanks: studentScores.map((s) => s.rank),
+      colorWholeRowByGroup: true,
+    });
+    styleExcelWorksheet(wsGroups, {
+      rankColIndex: 0,
+      groupColIndex: 1,
+      rowGroups: liveReport.groupScores.map((g) => g.group),
+      rowRanks: liveReport.groupScores.map((g) => g.rank),
+      colorWholeRowByGroup: true,
+    });
+    if (attList.length > 0) {
+      styleExcelWorksheet(wsAttendance, {
+        groupColIndex: 5,
+        rowGroups: attList.map((d) => d.group),
+        colorWholeRowByGroup: true,
+      });
+    }
+    if (weekViolations.length > 0) {
+      styleExcelWorksheet(wsVio, {
+        groupColIndex: 3,
+        rowGroups: weekViolations.map((v) => v.group),
+        colorWholeRowByGroup: true,
+      });
+    }
+    if (weekAchievements.length > 0) {
+      styleExcelWorksheet(wsAch, {
+        groupColIndex: 3,
+        rowGroups: weekAchievements.map((a) => a.group),
+        colorWholeRowByGroup: true,
+      });
+    }
+
     XLSX.utils.book_append_sheet(workbook, wsBGH, 'Bao_Cao_BGH');
     XLSX.utils.book_append_sheet(workbook, wsOverview, 'Tong_Quan_Tuan');
     XLSX.utils.book_append_sheet(workbook, wsAttendance, 'Diem_Danh_Vang_Tre');
@@ -1088,6 +1130,34 @@ export class WeeklyReportService {
     const wsMaster = XLSX.utils.json_to_sheet(masterData);
     const wsWeeks = XLSX.utils.json_to_sheet(weeksSummaryData);
     const wsGroups = XLSX.utils.json_to_sheet(groupPerformanceData);
+
+    // Tính hạng học sinh dựa trên Điểm TB 37 Tuần để tô màu xếp hạng mà không thay đổi thứ tự hay cấu trúc bảng
+    const sortedAvgDesc = [...masterData]
+      .map((r, idx) => ({ idx, avg: Number(r['Điểm TB 37 Tuần']) || 0 }))
+      .sort((a, b) => b.avg - a.avg);
+    const masterRanks: number[] = new Array(masterData.length).fill(1);
+    sortedAvgDesc.forEach((item, rankIdx) => {
+      masterRanks[item.idx] = rankIdx + 1;
+    });
+
+    styleExcelWorksheet(wsMaster, {
+      rankColIndex: 0,
+      nameColIndex: 2,
+      groupColIndex: 3,
+      rowGroups: sortedStudents.map((s) => s.group),
+      rowRanks: masterRanks,
+      colorWholeRowByGroup: true,
+    });
+    styleExcelWorksheet(wsWeeks, {
+      groupColIndex: 7,
+      rowGroups: reports.map((r) => r.leadingGroup || 'Tổ 1'),
+      colorWholeRowByGroup: false,
+    });
+    styleExcelWorksheet(wsGroups, {
+      groupColIndex: 6,
+      rowGroups: reports.map((r) => r.leadingGroup || 'Tổ 1'),
+      colorWholeRowByGroup: false,
+    });
 
     XLSX.utils.book_append_sheet(workbook, wsMaster, 'Bang_Diem_37_Tuan');
     XLSX.utils.book_append_sheet(workbook, wsWeeks, 'Thong_Ke_37_Tuan');
@@ -1208,6 +1278,22 @@ export class WeeklyReportService {
       theme: 'grid',
       headStyles: { fillColor: [67, 56, 202], textColor: 255, fontStyle: 'bold', font: fontName },
       styles: { fontSize: 8, font: fontName, cellPadding: 2 },
+      didParseCell: (data) => {
+        if (data.section !== 'body') return;
+        const g = liveReport.groupScores[data.row.index];
+        if (!g) return;
+        const groupColor = getGroupColorStyle(g.group);
+        const rankStyle = getStudentRankColorStyle(g.rank);
+        data.cell.styles.fillColor = groupColor.bgRgb;
+        data.cell.styles.textColor = groupColor.textRgb;
+        if (data.column.index === 0) {
+          data.cell.styles.fillColor = rankStyle.badgeBgRgb;
+          data.cell.styles.textColor = rankStyle.badgeTextRgb;
+          data.cell.styles.fontStyle = 'bold';
+        } else if (data.column.index === 1) {
+          data.cell.styles.fontStyle = 'bold';
+        }
+      },
     });
 
     // Student Weekly Scores & Rank Table (ALL STUDENTS WITH ADDITION & SUBTRACTION DETAILS)
@@ -1263,7 +1349,7 @@ export class WeeklyReportService {
       startY: studentTableStartY + 10,
       head: [['STT', 'Hạng', 'Mã HS', 'Họ và Tên', 'Tổ', 'Điểm ĐK', 'Điểm Trừ (-)', 'Điểm Thưởng (+)', 'Điểm Tuần', 'Xếp Loại', 'Chi Tiết Vi Phạm / Khen Thưởng / Chuyên Cần']],
       body: studentRows,
-      theme: 'striped',
+      theme: 'grid',
       headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold', font: fontName },
       styles: { fontSize: 7, font: fontName, cellPadding: 1.8 },
       columnStyles: {
@@ -1279,7 +1365,26 @@ export class WeeklyReportService {
         9: { cellWidth: 16, halign: 'center' },
         10: { cellWidth: 'auto' },
       },
-      alternateRowStyles: { fillColor: [248, 250, 252] },
+      didParseCell: (data) => {
+        if (data.section !== 'body') return;
+        const item = studentScores[data.row.index];
+        if (!item) return;
+        const groupColor = getGroupColorStyle(item.group);
+        const rankStyle = getStudentRankColorStyle(item.rank);
+        data.cell.styles.fillColor = groupColor.bgRgb;
+        if (data.column.index === 1) {
+          data.cell.styles.fillColor = rankStyle.badgeBgRgb;
+          data.cell.styles.textColor = rankStyle.badgeTextRgb;
+          data.cell.styles.fontStyle = 'bold';
+        } else if (data.column.index === 3 || data.column.index === 8) {
+          data.cell.styles.fillColor = rankStyle.bgRgb;
+          data.cell.styles.textColor = rankStyle.textRgb;
+          data.cell.styles.fontStyle = 'bold';
+        } else if (data.column.index === 4) {
+          data.cell.styles.textColor = groupColor.textRgb;
+          data.cell.styles.fontStyle = 'bold';
+        }
+      },
     });
 
     // III. Dedicated Attendance Breakdown Table for BGH
@@ -1352,6 +1457,17 @@ export class WeeklyReportService {
         6: { cellWidth: 'auto' },
         7: { cellWidth: 16, halign: 'center', textColor: [220, 38, 38] },
         8: { cellWidth: 34 },
+      },
+      didParseCell: (data) => {
+        if (data.section !== 'body') return;
+        const d = attDetails[data.row.index];
+        if (!d) return;
+        const groupColor = getGroupColorStyle(d.group);
+        data.cell.styles.fillColor = groupColor.bgRgb;
+        if (data.column.index === 4) {
+          data.cell.styles.textColor = groupColor.textRgb;
+          data.cell.styles.fontStyle = 'bold';
+        }
       },
     });
 
@@ -1850,6 +1966,52 @@ export class WeeklyReportService {
     const wsVio = XLSX.utils.json_to_sheet(vioData.length > 0 ? vioData : [{ 'Thông báo': 'Không có vi phạm trong tháng này' }]);
     const wsAch = XLSX.utils.json_to_sheet(achData.length > 0 ? achData : [{ 'Thông báo': 'Không có khen thưởng đột xuất trong tháng này' }]);
 
+    const monthlyStudentRanks = students.map((st, idx) => {
+      const sScore = liveReport.studentMonthlyScores.find(
+        (sc) =>
+          sc.studentId === st.id ||
+          sc.studentCode === st.studentCode ||
+          sc.fullName.toLowerCase().trim() === st.fullName.toLowerCase().trim()
+      );
+      return sScore?.rank || idx + 1;
+    });
+    styleExcelWorksheet(wsStudents, {
+      headerRowIndex: 1,
+      rankColIndex: 0,
+      nameColIndex: 1,
+      rowGroups: students.map((st) => st.group),
+      rowRanks: monthlyStudentRanks,
+      colorWholeRowByGroup: true,
+    });
+    styleExcelWorksheet(wsGroups, {
+      rankColIndex: 0,
+      groupColIndex: 1,
+      rowGroups: liveReport.groupScores.map((g) => g.group),
+      rowRanks: liveReport.groupScores.map((g) => g.rank),
+      colorWholeRowByGroup: true,
+    });
+    if (attData.length > 0) {
+      styleExcelWorksheet(wsAttendance, {
+        groupColIndex: 5,
+        rowGroups: liveReport.attendanceDetails.map((it) => it.group),
+        colorWholeRowByGroup: true,
+      });
+    }
+    if (vioData.length > 0) {
+      styleExcelWorksheet(wsVio, {
+        groupColIndex: 3,
+        rowGroups: liveReport.violations.map((v) => v.group),
+        colorWholeRowByGroup: true,
+      });
+    }
+    if (achData.length > 0) {
+      styleExcelWorksheet(wsAch, {
+        groupColIndex: 3,
+        rowGroups: liveReport.achievements.map((a) => a.group),
+        colorWholeRowByGroup: true,
+      });
+    }
+
     XLSX.utils.book_append_sheet(workbook, wsOverview, 'Bao_Cao_Tong_Hop_Thang');
     XLSX.utils.book_append_sheet(workbook, wsStudents, 'Bang_Diem_Hoc_Sinh_Thang');
     XLSX.utils.book_append_sheet(workbook, wsAttendance, 'Thong_Ke_Chuyen_Can_Thang');
@@ -1980,6 +2142,22 @@ export class WeeklyReportService {
       theme: 'grid',
       headStyles: { fillColor: [67, 56, 202], textColor: 255, fontStyle: 'bold', font: fontName },
       styles: { fontSize: 8, font: fontName, cellPadding: 2 },
+      didParseCell: (data) => {
+        if (data.section !== 'body') return;
+        const g = liveReport.groupScores[data.row.index];
+        if (!g) return;
+        const groupColor = getGroupColorStyle(g.group);
+        const rankStyle = getStudentRankColorStyle(g.rank);
+        data.cell.styles.fillColor = groupColor.bgRgb;
+        data.cell.styles.textColor = groupColor.textRgb;
+        if (data.column.index === 0) {
+          data.cell.styles.fillColor = rankStyle.badgeBgRgb;
+          data.cell.styles.textColor = rankStyle.badgeTextRgb;
+          data.cell.styles.fontStyle = 'bold';
+        } else if (data.column.index === 1) {
+          data.cell.styles.fontStyle = 'bold';
+        }
+      },
     });
 
     // Student Monthly Scores Table - Theo đúng mẫu BGH
@@ -2045,6 +2223,23 @@ export class WeeklyReportService {
         8: { cellWidth: 14 },
         9: { cellWidth: 'auto' },
       },
+      didParseCell: (data) => {
+        if (data.section !== 'body') return;
+        const item = liveReport.studentMonthlyScores[data.row.index];
+        if (!item) return;
+        const groupColor = getGroupColorStyle(item.group);
+        const rankStyle = getStudentRankColorStyle(item.rank || data.row.index + 1);
+        data.cell.styles.fillColor = groupColor.bgRgb;
+        if (data.column.index === 0) {
+          data.cell.styles.fillColor = rankStyle.badgeBgRgb;
+          data.cell.styles.textColor = rankStyle.badgeTextRgb;
+          data.cell.styles.fontStyle = 'bold';
+        } else if (data.column.index === 1 || data.column.index === 7) {
+          data.cell.styles.fillColor = rankStyle.bgRgb;
+          data.cell.styles.textColor = rankStyle.textRgb;
+          data.cell.styles.fontStyle = 'bold';
+        }
+      },
     });
 
     // Attendance breakdown table (Vắng, trễ)
@@ -2093,6 +2288,17 @@ export class WeeklyReportService {
         5: { cellWidth: 26 },
         6: { cellWidth: 16 },
         7: { cellWidth: 'auto' },
+      },
+      didParseCell: (data) => {
+        if (data.section !== 'body') return;
+        const it = liveReport.attendanceDetails[data.row.index];
+        if (!it) return;
+        const groupColor = getGroupColorStyle(it.group);
+        data.cell.styles.fillColor = groupColor.bgRgb;
+        if (data.column.index === 4) {
+          data.cell.styles.textColor = groupColor.textRgb;
+          data.cell.styles.fontStyle = 'bold';
+        }
       },
     });
 
@@ -2432,6 +2638,14 @@ export class WeeklyReportService {
       return row;
     });
     const wsStudents = XLSX.utils.json_to_sheet(studentData);
+    styleExcelWorksheet(wsStudents, {
+      rankColIndex: 0,
+      nameColIndex: 2,
+      groupColIndex: 4,
+      rowGroups: report.studentEvaluations.map((s) => s.group),
+      rowRanks: report.studentEvaluations.map((s) => s.rank),
+      colorWholeRowByGroup: true,
+    });
     XLSX.utils.book_append_sheet(wb, wsStudents, 'Bảng Điểm Học Kỳ');
 
     const groupData = report.groupScores.map((g) => ({
@@ -2441,6 +2655,13 @@ export class WeeklyReportService {
       'Xếp Loại': g.rank === 1 ? 'Xuất sắc - Dẫn đầu' : g.rank === 2 ? 'Tốt' : g.rank === 3 ? 'Khá' : 'Đạt',
     }));
     const wsGroups = XLSX.utils.json_to_sheet(groupData);
+    styleExcelWorksheet(wsGroups, {
+      rankColIndex: 0,
+      groupColIndex: 1,
+      rowGroups: report.groupScores.map((g) => g.group),
+      rowRanks: report.groupScores.map((g) => g.rank),
+      colorWholeRowByGroup: true,
+    });
     XLSX.utils.book_append_sheet(wb, wsGroups, 'Xếp Hạng Tổ');
 
     XLSX.writeFile(wb, `Bao_Cao_Danh_Gia_Hoc_Ky_${report.semester}_Lop_${classInfo.name}.xlsx`);
@@ -2481,6 +2702,14 @@ export class WeeklyReportService {
       'Căn Cứ Pháp Lý & Giải Trình': s.explanation,
     }));
     const wsStudents = XLSX.utils.json_to_sheet(studentData);
+    styleExcelWorksheet(wsStudents, {
+      rankColIndex: 0,
+      nameColIndex: 2,
+      groupColIndex: 4,
+      rowGroups: report.studentEvaluations.map((s) => s.group),
+      rowRanks: report.studentEvaluations.map((s) => s.rank),
+      colorWholeRowByGroup: true,
+    });
     XLSX.utils.book_append_sheet(wb, wsStudents, 'Kết Quả Cả Năm');
 
     XLSX.writeFile(wb, `Bao_Cao_Ket_Qua_Ren_Luyen_Ca_Nam_Lop_${classInfo.name}.xlsx`);
