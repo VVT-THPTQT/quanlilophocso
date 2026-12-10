@@ -8,17 +8,21 @@ import {
   collection,
   doc,
   getDoc,
-  onSnapshot,
+  getDocs,
+  limit,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
-  Unsubscribe,
+  where,
 } from 'firebase/firestore';
 import {
   auth,
   db,
+  formatFriendlyFirestoreError,
   googleProvider,
   handleFirestoreError,
+  isFirestoreQuotaError,
   OperationType,
 } from '../firebase';
 
@@ -46,6 +50,8 @@ export interface FirebaseSyncStatus {
   lastSyncedAt: string | null;
   error: string | null;
   isAuthorized: boolean;
+  quotaExceeded?: boolean;
+  fromCache?: boolean;
 }
 
 interface ShardDescriptor {
@@ -54,6 +60,29 @@ interface ShardDescriptor {
   data: Record<string, any>;
   itemCount: number;
 }
+
+interface FirebaseSyncCacheMeta {
+  version: number;
+  workspaceId: string;
+  userUid: string;
+  userEmail: string;
+  workspaceOwnerId: string | null;
+  workspaceOwnerEmail: string | null;
+  profileVerifiedAt: number;
+  lastFetchedAt: number;
+  lastFetchedIso: string | null;
+  shardCount: number;
+  knownShardIds: string[];
+  shardHashes: Record<string, string>;
+  scopeFetchedAt: Record<string, number>;
+}
+
+const SYNC_CACHE_META_KEY = 'thpt_fb_sync_cache_meta_v2';
+const GENERAL_CACHE_TTL_MS = 15 * 60 * 1000; // 15 phút: tải lại trang hiển thị ngay từ localStorage, không đọc lại Firestore
+const SCOPE_CACHE_TTL_MS = 5 * 60 * 1000; // 5 phút cho mỗi phạm vi lớp / tháng khi chuyển lớp hoặc đổi ngày
+const PROFILE_VERIFY_TTL_MS = 24 * 60 * 60 * 1000; // 24 giờ cho kiểm tra users/{uid} & workspaces/{id}
+const QUOTA_COOLDOWN_MS = 10 * 60 * 1000; // 10 phút tự động tạm dừng gọi Firestore khi chạm hạn mức miễn phí
+const MAX_SHARDS_PER_QUERY = 25;
 
 const sanitizeId = (raw: string): string => {
   const cleaned = String(raw || 'default')
@@ -78,6 +107,71 @@ const extractMonthKey = (dateLike?: string): string => {
   }
   return 'misc';
 };
+
+const getCurrentMonthKey = (): string => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+};
+
+const getPreviousMonthKey = (monthKey: string): string => {
+  const match = monthKey.match(/^(\d{4})-(\d{2})$/);
+  if (!match) return getCurrentMonthKey();
+  let y = Number(match[1]);
+  let m = Number(match[2]) - 1;
+  if (m < 1) {
+    m = 12;
+    y -= 1;
+  }
+  return `${y}-${String(m).padStart(2, '0')}`;
+};
+
+/**
+ * Compact deterministic hash (FNV-1a + length) so we can cache shard hashes in localStorage
+ * without duplicating large JSON strings.
+ */
+function computeCompactHash(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + ((i & 0xff) << 1);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${input.length}_${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
+}
+
+function readCacheMeta(): FirebaseSyncCacheMeta | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(SYNC_CACHE_META_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.version !== 2 || parsed.workspaceId !== WORKSPACE_ID) return null;
+    return parsed as FirebaseSyncCacheMeta;
+  } catch {
+    return null;
+  }
+}
+
+function writeCacheMeta(meta: FirebaseSyncCacheMeta): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(SYNC_CACHE_META_KEY, JSON.stringify(meta));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearCacheMeta(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(SYNC_CACHE_META_KEY);
+  } catch {
+    // ignore
+  }
+}
 
 /**
  * Recursively strips `undefined`, replaces `NaN`/`Infinity`, and keeps oversized inline
@@ -297,7 +391,7 @@ function buildShardsFromState(state: Record<string, any>, includeAccounts: boole
     }
   }
 
-  // 9. Attendance sharded by month (critical: keeps every doc < 200KB instead of 672KB+ combined)
+  // 9. Attendance sharded by month (keeps every doc compact < 200KB)
   const attByMonth = new Map<string, any[]>();
   const attList = Array.isArray(state.attendance) ? state.attendance : [];
   for (const r of attList) {
@@ -319,7 +413,9 @@ function buildShardsFromState(state: Record<string, any>, includeAccounts: boole
   return shards;
 }
 
-function reconstructStateFromShards(shardDocs: Array<{ shardId: string; domain: string; data: Record<string, any> }>): Record<string, any> {
+function reconstructStateFromShards(
+  shardDocs: Array<{ shardId: string; domain: string; data: Record<string, any> }>
+): Record<string, any> {
   const remote: Record<string, any> = {
     students: [] as any[],
     violations: [] as any[],
@@ -403,14 +499,20 @@ function reconstructStateFromShards(shardDocs: Array<{ shardId: string; domain: 
 
 class FirebaseSyncEngine {
   private currentUser: FirebaseUser | null = null;
+  private lastHandledAuthUid: string | null = null;
+  private authSubscribed = false;
+  private activeAuthUnsub: (() => void) | null = null;
   private workspaceOwnerId: string | null = null;
   private workspaceOwnerEmail: string | null = null;
-  private unsubscribeShards: Unsubscribe | null = null;
   private knownShardIds = new Set<string>();
   private lastPushedHashes = new Map<string, string>();
+  private scopeFetchedAt = new Map<string, number>();
   private isPushing = false;
   private pendingPushAfterCurrent = false;
-  private hasInitialSnapshot = false;
+  private isPulling = false;
+  private activePullPromise: Promise<{ success: boolean; pulledShards: number; fromCache?: boolean; message: string }> | null = null;
+  private quotaCooldownUntil = 0;
+  private forceNextAuthPull = false;
   private statusListeners = new Set<(status: FirebaseSyncStatus) => void>();
 
   private status: FirebaseSyncStatus = {
@@ -423,10 +525,57 @@ class FirebaseSyncEngine {
     lastSyncedAt: null,
     error: null,
     isAuthorized: false,
+    quotaExceeded: false,
+    fromCache: false,
   };
 
   private getLocalStateProvider: (() => Record<string, any>) | null = null;
   private onRemoteMergeHandler: ((remoteState: Record<string, any>) => void) | null = null;
+
+  constructor() {
+    this.hydrateFromCacheMeta();
+  }
+
+  private hydrateFromCacheMeta() {
+    const cached = readCacheMeta();
+    if (!cached) return;
+    this.workspaceOwnerId = cached.workspaceOwnerId;
+    this.workspaceOwnerEmail = cached.workspaceOwnerEmail;
+    this.knownShardIds = new Set(Array.isArray(cached.knownShardIds) ? cached.knownShardIds : []);
+    this.lastPushedHashes = new Map(Object.entries(cached.shardHashes || {}));
+    this.scopeFetchedAt = new Map(
+      Object.entries(cached.scopeFetchedAt || {}).map(([k, v]) => [k, Number(v) || 0])
+    );
+    if (cached.lastFetchedIso) {
+      this.status = {
+        ...this.status,
+        shardCount: cached.shardCount || this.knownShardIds.size,
+        lastSyncedAt: cached.lastFetchedIso,
+        fromCache: true,
+      };
+    }
+  }
+
+  private persistCacheMeta(patch?: Partial<FirebaseSyncCacheMeta>) {
+    const prev = readCacheMeta();
+    const user = this.currentUser;
+    const next: FirebaseSyncCacheMeta = {
+      version: 2,
+      workspaceId: WORKSPACE_ID,
+      userUid: user?.uid || prev?.userUid || '',
+      userEmail: user?.email || prev?.userEmail || '',
+      workspaceOwnerId: this.workspaceOwnerId || prev?.workspaceOwnerId || null,
+      workspaceOwnerEmail: this.workspaceOwnerEmail || prev?.workspaceOwnerEmail || null,
+      profileVerifiedAt: patch?.profileVerifiedAt ?? prev?.profileVerifiedAt ?? 0,
+      lastFetchedAt: patch?.lastFetchedAt ?? prev?.lastFetchedAt ?? 0,
+      lastFetchedIso: patch?.lastFetchedIso ?? prev?.lastFetchedIso ?? this.status.lastSyncedAt,
+      shardCount: patch?.shardCount ?? Math.max(this.knownShardIds.size, prev?.shardCount ?? 0),
+      knownShardIds: Array.from(this.knownShardIds),
+      shardHashes: Object.fromEntries(this.lastPushedHashes.entries()),
+      scopeFetchedAt: Object.fromEntries(this.scopeFetchedAt.entries()),
+    };
+    writeCacheMeta(next);
+  }
 
   private notifyStatus(patch?: Partial<FirebaseSyncStatus>) {
     if (patch) {
@@ -450,6 +599,22 @@ class FirebaseSyncEngine {
     return Boolean(this.status.connected && this.status.isAuthorized && this.currentUser);
   }
 
+  isQuotaCoolingDown(): boolean {
+    return Date.now() < this.quotaCooldownUntil;
+  }
+
+  private markQuotaExceeded(err: unknown): string {
+    this.quotaCooldownUntil = Date.now() + QUOTA_COOLDOWN_MS;
+    this.pendingPushAfterCurrent = false;
+    const friendly = formatFriendlyFirestoreError(err);
+    this.notifyStatus({
+      syncing: false,
+      quotaExceeded: true,
+      error: friendly,
+    });
+    return friendly;
+  }
+
   subscribeStatus(cb: (status: FirebaseSyncStatus) => void): () => void {
     this.statusListeners.add(cb);
     cb({ ...this.status });
@@ -467,10 +632,28 @@ class FirebaseSyncEngine {
   }
 
   subscribeAuth(onUserChange?: (user: FirebaseUser | null) => void): () => void {
-    return onAuthStateChanged(auth, async (user) => {
+    // Guard against duplicate subscriptions (React StrictMode / re-render safety)
+    if (this.authSubscribed && this.activeAuthUnsub) {
+      return () => {
+        // Keep singleton auth listener stable for the app lifetime
+      };
+    }
+
+    this.authSubscribed = true;
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      const nextUid = user?.uid || null;
+
+      // Prevent duplicate auth callback storms for the exact same user session
+      if (nextUid && nextUid === this.lastHandledAuthUid && this.status.connected && this.status.isAuthorized) {
+        this.currentUser = user;
+        return;
+      }
+
       this.currentUser = user;
+      this.lastHandledAuthUid = nextUid;
+
       if (!user) {
-        this.stopRealtimeSync();
+        this.resetSessionState(false);
         this.notifyStatus({
           connected: false,
           syncing: false,
@@ -479,6 +662,8 @@ class FirebaseSyncEngine {
           userUid: null,
           shardCount: 0,
           isAuthorized: false,
+          quotaExceeded: false,
+          fromCache: false,
           error: null,
         });
         onUserChange?.(null);
@@ -489,24 +674,37 @@ class FirebaseSyncEngine {
         userEmail: user.email,
         userName: user.displayName,
         userUid: user.uid,
-        syncing: true,
         error: null,
       });
 
       onUserChange?.(user);
-      await this.startRealtimeSync(user);
+      const shouldForce = this.forceNextAuthPull;
+      this.forceNextAuthPull = false;
+      await this.initializeOnLogin(user, shouldForce);
     });
+
+    this.activeAuthUnsub = unsub;
+    return () => {
+      if (this.activeAuthUnsub === unsub) {
+        unsub();
+        this.activeAuthUnsub = null;
+        this.authSubscribed = false;
+      }
+    };
   }
 
   async signInWithGoogle(): Promise<{ success: boolean; message: string }> {
     try {
+      this.forceNextAuthPull = true;
+      this.quotaCooldownUntil = 0; // Allow fresh attempt on explicit user login
       const result = await signInWithPopup(auth, googleProvider);
       const email = result.user?.email || '';
       return {
         success: true,
-        message: `Đã đăng nhập Google (${email}) và kích hoạt đồng bộ đa thiết bị thời gian thực!`,
+        message: `Đã đăng nhập Google (${email}) và kích hoạt đồng bộ đám mây thông minh theo nhu cầu!`,
       };
     } catch (error: any) {
+      this.forceNextAuthPull = false;
       const code = error?.code || '';
       if (code === 'auth/popup-closed-by-user') {
         return { success: false, message: 'Bạn đã đóng cửa sổ đăng nhập Google.' };
@@ -519,33 +717,50 @@ class FirebaseSyncEngine {
       }
       return {
         success: false,
-        message: `Đăng nhập Google thất bại: ${error?.message || 'Lỗi xác thực'}`,
+        message: `Đăng nhập Google thất bại: ${formatFriendlyFirestoreError(error)}`,
       };
     }
   }
 
   async signOutGoogle(): Promise<void> {
-    this.stopRealtimeSync();
+    this.resetSessionState(true);
     await signOut(auth);
   }
 
-  private stopRealtimeSync() {
-    if (this.unsubscribeShards) {
-      this.unsubscribeShards();
-      this.unsubscribeShards = null;
-    }
-    this.knownShardIds.clear();
-    this.lastPushedHashes.clear();
-    this.hasInitialSnapshot = false;
+  private resetSessionState(clearPersistedCache: boolean) {
+    this.lastHandledAuthUid = null;
     this.workspaceOwnerId = null;
     this.workspaceOwnerEmail = null;
+    this.pendingPushAfterCurrent = false;
+    this.quotaCooldownUntil = 0;
+    if (clearPersistedCache) {
+      this.knownShardIds.clear();
+      this.lastPushedHashes.clear();
+      this.scopeFetchedAt.clear();
+      clearCacheMeta();
+    }
   }
 
   private isBootstrappedAdminUser(user: FirebaseUser): boolean {
     return Boolean(user.emailVerified && user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL);
   }
 
-  private async ensureUserProfileAndWorkspace(user: FirebaseUser): Promise<boolean> {
+  private async ensureUserProfileAndWorkspace(user: FirebaseUser, forceVerify = false): Promise<boolean> {
+    // Reuse localStorage verified auth/workspace cache to avoid burning 2 getDoc reads on every page reload
+    const cached = readCacheMeta();
+    const now = Date.now();
+    if (
+      !forceVerify &&
+      cached &&
+      cached.userUid === user.uid &&
+      cached.workspaceOwnerId &&
+      now - cached.profileVerifiedAt < PROFILE_VERIFY_TTL_MS
+    ) {
+      this.workspaceOwnerId = cached.workspaceOwnerId;
+      this.workspaceOwnerEmail = cached.workspaceOwnerEmail;
+      return true;
+    }
+
     const userPath = `users/${user.uid}`;
     try {
       const userRef = doc(db, 'users', user.uid);
@@ -561,6 +776,10 @@ class FirebaseSyncEngine {
         });
       }
     } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        this.markQuotaExceeded(err);
+        return false;
+      }
       handleFirestoreError(err, OperationType.WRITE, userPath);
     }
 
@@ -572,6 +791,7 @@ class FirebaseSyncEngine {
         const wsData = wsSnap.data();
         this.workspaceOwnerId = wsData.ownerId;
         this.workspaceOwnerEmail = wsData.ownerEmail;
+        this.persistCacheMeta({ profileVerifiedAt: now });
         return true;
       }
 
@@ -589,6 +809,7 @@ class FirebaseSyncEngine {
         });
         this.workspaceOwnerId = user.uid;
         this.workspaceOwnerEmail = user.email || BOOTSTRAPPED_ADMIN_EMAIL;
+        this.persistCacheMeta({ profileVerifiedAt: now });
         return true;
       }
 
@@ -600,6 +821,10 @@ class FirebaseSyncEngine {
       });
       return false;
     } catch (err: any) {
+      if (isFirestoreQuotaError(err)) {
+        this.markQuotaExceeded(err);
+        return false;
+      }
       const msg = String(err?.message || '');
       if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
         this.notifyStatus({
@@ -614,8 +839,12 @@ class FirebaseSyncEngine {
     }
   }
 
-  async startRealtimeSync(user: FirebaseUser): Promise<void> {
-    this.stopRealtimeSync();
+  /**
+   * Called once when Firebase auth initializes or user logs in.
+   * Uses localStorage cache immediately; only executes a single filtered one-time read
+   * if freshly signed in or cache TTL has expired.
+   */
+  private async initializeOnLogin(user: FirebaseUser, forceFreshPull = false): Promise<void> {
     if (!user.emailVerified) {
       this.notifyStatus({
         connected: false,
@@ -626,125 +855,341 @@ class FirebaseSyncEngine {
       return;
     }
 
+    const cached = readCacheMeta();
+    const isSameUserCache = Boolean(cached && cached.userUid === user.uid && cached.lastFetchedAt > 0);
+    const cacheAge = isSameUserCache && cached ? Date.now() - cached.lastFetchedAt : Infinity;
+
+    // Immediately show cached connection state on page reload without waiting for Firestore
+    if (isSameUserCache && cached) {
+      this.hydrateFromCacheMeta();
+      this.notifyStatus({
+        connected: true,
+        isAuthorized: true,
+        syncing: false,
+        shardCount: cached.shardCount || this.knownShardIds.size,
+        lastSyncedAt: cached.lastFetchedIso,
+        fromCache: true,
+        error: null,
+      });
+
+      // Cache is still fresh & not an explicit new login -> 0 Firestore reads!
+      if (!forceFreshPull && cacheAge < GENERAL_CACHE_TTL_MS) {
+        return;
+      }
+    }
+
+    if (this.isQuotaCoolingDown() && !forceFreshPull) {
+      return;
+    }
+
     let authorized = false;
     try {
-      authorized = await this.ensureUserProfileAndWorkspace(user);
+      this.notifyStatus({ syncing: true, error: null });
+      authorized = await this.ensureUserProfileAndWorkspace(user, forceFreshPull);
     } catch (err: any) {
+      if (isFirestoreQuotaError(err)) {
+        this.markQuotaExceeded(err);
+        return;
+      }
       this.notifyStatus({
-        connected: false,
+        connected: isSameUserCache,
         syncing: false,
-        isAuthorized: false,
-        error: err?.message || 'Không thể kết nối Firebase Firestore.',
+        isAuthorized: isSameUserCache,
+        error: formatFriendlyFirestoreError(err),
       });
       return;
     }
 
     if (!authorized) return;
 
-    const shardsPath = `workspaces/${WORKSPACE_ID}/shards`;
-    const shardsCol = collection(db, 'workspaces', WORKSPACE_ID, 'shards');
-
     this.notifyStatus({
       connected: true,
       isAuthorized: true,
-      syncing: true,
+      syncing: false,
+      quotaExceeded: false,
       error: null,
     });
 
-    this.unsubscribeShards = onSnapshot(
-      shardsCol,
-      async (snapshot) => {
-        // Ignore pure local latency-compensated echo while writes are still in-flight
-        if (snapshot.metadata.hasPendingWrites && this.hasInitialSnapshot) {
-          return;
-        }
+    // Determine active classId & current month from local state so initial read is scoped & bounded
+    const localState = this.getLocalStateProvider ? this.getLocalStateProvider() : {};
+    const activeClassId = localState?.classInfo?.id || 'cls-11a2';
+    const currentMonth = getCurrentMonthKey();
 
-        const shardDocs: Array<{ shardId: string; domain: string; data: Record<string, any> }> = [];
-        snapshot.forEach((docSnap) => {
-          const raw = docSnap.data();
-          this.knownShardIds.add(docSnap.id);
-          if (raw && raw.data && typeof raw.data === 'object') {
-            this.lastPushedHashes.set(docSnap.id, JSON.stringify(raw.data));
-            shardDocs.push({
-              shardId: docSnap.id,
-              domain: String(raw.domain || ''),
-              data: raw.data,
+    await this.pullFromFirestore({
+      classId: activeClassId,
+      date: `${currentMonth}-01`,
+      includeCore: true,
+      includePreviousMonth: true,
+      force: forceFreshPull,
+    });
+  }
+
+  /**
+   * Builds the exact minimal list of shard IDs needed for a class & date/month scope.
+   */
+  private buildScopedShardIds(options: {
+    classId?: string;
+    date?: string;
+    includeCore?: boolean;
+    includePreviousMonth?: boolean;
+    includeAccounts?: boolean;
+  }): string[] {
+    const ids = new Set<string>();
+
+    if (options.includeCore) {
+      ids.add('core');
+      ids.add('people');
+      ids.add('extras');
+      if (options.includeAccounts) {
+        ids.add('accounts');
+      }
+    }
+
+    if (options.classId) {
+      ids.add(sanitizeId(`students_${sanitizeId(options.classId)}`));
+    }
+
+    if (options.date) {
+      const mKey = extractMonthKey(options.date);
+      if (mKey && mKey !== 'misc') {
+        ids.add(sanitizeId(`attendance_${mKey}`));
+        ids.add(sanitizeId(`violations_${mKey}`));
+        ids.add(sanitizeId(`achievements_${mKey}`));
+        ids.add(sanitizeId(`logs_${mKey}`));
+
+        if (options.includePreviousMonth) {
+          const prevM = getPreviousMonthKey(mKey);
+          ids.add(sanitizeId(`attendance_${prevM}`));
+          ids.add(sanitizeId(`violations_${prevM}`));
+          ids.add(sanitizeId(`achievements_${prevM}`));
+          ids.add(sanitizeId(`logs_${prevM}`));
+        }
+      }
+    }
+
+    return Array.from(ids);
+  }
+
+  /**
+   * Fetches a bounded set of shard documents using filtered `getDocs(query(..., where(...), limit(...)))`
+   * for admin/owner, or targeted single-doc `getDoc` for workspace members.
+   */
+  private async fetchShardsFiltered(
+    user: FirebaseUser,
+    targetShardIds: string[] | null,
+    maxDocs: number
+  ): Promise<Array<{ shardId: string; domain: string; data: Record<string, any> }>> {
+    const shardsPath = `workspaces/${WORKSPACE_ID}/shards`;
+    const shardsCol = collection(db, 'workspaces', WORKSPACE_ID, 'shards');
+    const shardDocs: Array<{ shardId: string; domain: string; data: Record<string, any> }> = [];
+    const isAdmin = this.isBootstrappedAdminUser(user);
+    const isOwner = Boolean(this.workspaceOwnerId && this.workspaceOwnerId === user.uid);
+
+    // Case A: Scoped read by explicit shardIds (class/date/core)
+    if (targetShardIds && targetShardIds.length > 0) {
+      const uniqueIds = Array.from(new Set(targetShardIds)).slice(0, Math.min(30, maxDocs));
+
+      if (isAdmin) {
+        // Single filtered query with `where('shardId', 'in', ...)` + `limit(...)`
+        try {
+          const q = query(
+            shardsCol,
+            where('shardId', 'in', uniqueIds),
+            limit(uniqueIds.length)
+          );
+          const snap = await getDocs(q);
+          snap.forEach((docSnap) => {
+            const raw = docSnap.data();
+            this.knownShardIds.add(docSnap.id);
+            if (raw && raw.data && typeof raw.data === 'object') {
+              this.lastPushedHashes.set(docSnap.id, computeCompactHash(JSON.stringify(raw.data)));
+              shardDocs.push({
+                shardId: docSnap.id,
+                domain: String(raw.domain || ''),
+                data: raw.data,
+              });
+            }
+          });
+          return shardDocs;
+        } catch (err) {
+          if (isFirestoreQuotaError(err)) throw err;
+          handleFirestoreError(err, OperationType.LIST, shardsPath);
+        }
+      }
+
+      // Non-admin (owner or officer member): targeted getDoc per exact shardId (respects allow get)
+      const safeIds = isOwner ? uniqueIds : uniqueIds.filter((id) => id !== 'accounts');
+      const snaps = await Promise.all(
+        safeIds.map(async (sid) => {
+          const ref = doc(db, 'workspaces', WORKSPACE_ID, 'shards', sid);
+          try {
+            return await getDoc(ref);
+          } catch (err) {
+            if (isFirestoreQuotaError(err)) throw err;
+            return null;
+          }
+        })
+      );
+      for (const docSnap of snaps) {
+        if (!docSnap || !docSnap.exists()) continue;
+        const raw = docSnap.data();
+        this.knownShardIds.add(docSnap.id);
+        if (raw && raw.data && typeof raw.data === 'object') {
+          this.lastPushedHashes.set(docSnap.id, computeCompactHash(JSON.stringify(raw.data)));
+          shardDocs.push({
+            shardId: docSnap.id,
+            domain: String(raw.domain || ''),
+            data: raw.data,
+          });
+        }
+      }
+      return shardDocs;
+    }
+
+    // Case B: Bounded workspace sync (triggered explicitly by user clicking "Đồng bộ")
+    try {
+      const q = isAdmin
+        ? query(shardsCol, where('workspaceId', '==', WORKSPACE_ID), limit(maxDocs))
+        : query(shardsCol, where('ownerId', '==', user.uid), limit(maxDocs));
+      const snap = await getDocs(q);
+      snap.forEach((docSnap) => {
+        const raw = docSnap.data();
+        this.knownShardIds.add(docSnap.id);
+        if (raw && raw.data && typeof raw.data === 'object') {
+          this.lastPushedHashes.set(docSnap.id, computeCompactHash(JSON.stringify(raw.data)));
+          shardDocs.push({
+            shardId: docSnap.id,
+            domain: String(raw.domain || ''),
+            data: raw.data,
+          });
+        }
+      });
+      return shardDocs;
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) throw err;
+      handleFirestoreError(err, OperationType.LIST, shardsPath);
+    }
+  }
+
+  /**
+   * On-demand one-time read (`getDoc` / `getDocs` with `where` & `limit`) — NEVER uses `onSnapshot`.
+   * Checks localStorage cache first; skips Firestore if cache is still fresh unless `force: true`.
+   */
+  async pullFromFirestore(options: {
+    classId?: string;
+    date?: string;
+    includeCore?: boolean;
+    includePreviousMonth?: boolean;
+    fullWorkspace?: boolean;
+    force?: boolean;
+  } = {}): Promise<{ success: boolean; pulledShards: number; fromCache?: boolean; message: string }> {
+    const user = this.currentUser;
+    if (!user || !this.status.isAuthorized) {
+      return {
+        success: false,
+        pulledShards: 0,
+        fromCache: true,
+        message: 'Đang sử dụng dữ liệu lưu trên thiết bị (chưa đăng nhập Google Cloud).',
+      };
+    }
+
+    // Respect quota cooldown for non-forced background/scope calls
+    if (!options.force && this.isQuotaCoolingDown()) {
+      return {
+        success: false,
+        pulledShards: 0,
+        fromCache: true,
+        message: this.status.error || formatFriendlyFirestoreError('resource-exhausted'),
+      };
+    }
+
+    // Check scope cache first if not forced
+    const now = Date.now();
+    const scopeKeys: string[] = [];
+    if (options.classId) scopeKeys.push(`class:${sanitizeId(options.classId)}`);
+    if (options.date) {
+      const mKey = extractMonthKey(options.date);
+      if (mKey !== 'misc') scopeKeys.push(`month:${mKey}`);
+    }
+    if (options.includeCore) scopeKeys.push('core');
+
+    if (!options.force && !options.fullWorkspace && scopeKeys.length > 0) {
+      const allFresh = scopeKeys.every((k) => {
+        const fetchedAt = this.scopeFetchedAt.get(k) || 0;
+        return fetchedAt > 0 && now - fetchedAt < SCOPE_CACHE_TTL_MS;
+      });
+      if (allFresh) {
+        return {
+          success: true,
+          pulledShards: 0,
+          fromCache: true,
+          message: 'Đã tải dữ liệu tức thì từ bộ nhớ đệm thiết bị.',
+        };
+      }
+    }
+
+    // Deduplicate concurrent pulls (anti-loop / anti-stampede guard)
+    if (this.isPulling && this.activePullPromise) {
+      return this.activePullPromise;
+    }
+
+    this.isPulling = true;
+    this.notifyStatus({ syncing: true, error: null });
+
+    const runPull = async () => {
+      try {
+        const includeAccounts =
+          this.isBootstrappedAdminUser(user) || this.workspaceOwnerId === user.uid;
+
+        const targetIds = options.fullWorkspace
+          ? null
+          : this.buildScopedShardIds({
+              classId: options.classId,
+              date: options.date,
+              includeCore: options.includeCore,
+              includePreviousMonth: options.includePreviousMonth,
+              includeAccounts,
             });
-          }
-        });
 
-        const isFirstLoad = !this.hasInitialSnapshot;
-        this.hasInitialSnapshot = true;
+        const shardDocs = await this.fetchShardsFiltered(user, targetIds, MAX_SHARDS_PER_QUERY);
 
-        if (shardDocs.length === 0) {
-          // Empty Firestore database — seed immediately from local state
-          await this.pushLocalState(true);
-          return;
-        }
-
-        const remoteState = reconstructStateFromShards(shardDocs);
-
-        // Detect if local device holds non-deleted items missing from Firestore (e.g., PC localStorage rescue)
-        let needsLocalRescuePush = false;
-        if (isFirstLoad && this.getLocalStateProvider) {
-          const localState = this.getLocalStateProvider();
-          const deletedVios = new Set(
-            [...(remoteState.deletedViolationIds || []), ...(localState.deletedViolationIds || [])].map((x: any) =>
-              String(x).trim().toLowerCase()
-            )
-          );
-          const deletedAchs = new Set(
-            [...(remoteState.deletedAchievementIds || []), ...(localState.deletedAchievementIds || [])].map((x: any) =>
-              String(x).trim().toLowerCase()
-            )
-          );
-          const deletedLogs = new Set(
-            [...(remoteState.deletedCompetitionLogIds || []), ...(localState.deletedCompetitionLogIds || [])].map(
-              (x: any) => String(x).trim().toLowerCase()
-            )
-          );
-
-          const remoteVioIds = new Set((remoteState.violations || []).map((v: any) => v?.id));
-          const remoteAchIds = new Set((remoteState.achievements || []).map((a: any) => a?.id));
-          const remoteLogIds = new Set((remoteState.competitionLogs || []).map((l: any) => l?.id));
-          const remoteAttKeys = new Set(
-            (remoteState.attendance || []).map(
-              (r: any) => `${r?.date}_${r?.session || 'morning'}_${String(r?.studentId || '').toLowerCase()}`
-            )
-          );
-
-          const hasUnsyncedVio = (localState.violations || []).some(
-            (v: any) => v?.id && !remoteVioIds.has(v.id) && !deletedVios.has(String(v.id).trim().toLowerCase())
-          );
-          const hasUnsyncedAch = (localState.achievements || []).some(
-            (a: any) => a?.id && !remoteAchIds.has(a.id) && !deletedAchs.has(String(a.id).trim().toLowerCase())
-          );
-          const hasUnsyncedLog = (localState.competitionLogs || []).some(
-            (l: any) => l?.id && !remoteLogIds.has(l.id) && !deletedLogs.has(String(l.id).trim().toLowerCase())
-          );
-          const hasUnsyncedAtt = (localState.attendance || []).some(
-            (r: any) =>
-              r?.studentId &&
-              !remoteAttKeys.has(`${r.date}_${r.session || 'morning'}_${String(r.studentId).toLowerCase()}`)
-          );
-
-          if (hasUnsyncedVio || hasUnsyncedAch || hasUnsyncedLog || hasUnsyncedAtt) {
-            needsLocalRescuePush = true;
+        // If the entire workspace is brand new (0 shards on core pull), seed once from local state
+        if (shardDocs.length === 0 && (options.includeCore || options.fullWorkspace)) {
+          await this.pushLocalState(false);
+        } else if (shardDocs.length > 0) {
+          const remoteState = reconstructStateFromShards(shardDocs);
+          if (this.onRemoteMergeHandler) {
+            this.onRemoteMergeHandler(remoteState);
           }
         }
 
-        // Merge Firestore shards into local StorageService
-        if (this.onRemoteMergeHandler) {
-          this.onRemoteMergeHandler(remoteState);
+        const fetchedNow = Date.now();
+        const nowIso = new Date(fetchedNow).toISOString();
+        for (const k of scopeKeys) {
+          this.scopeFetchedAt.set(k, fetchedNow);
+        }
+        if (options.fullWorkspace) {
+          this.scopeFetchedAt.set('core', fetchedNow);
+          if (options.classId) this.scopeFetchedAt.set(`class:${sanitizeId(options.classId)}`, fetchedNow);
+          this.scopeFetchedAt.set(`month:${getCurrentMonthKey()}`, fetchedNow);
         }
 
-        const nowIso = new Date().toISOString();
+        this.quotaCooldownUntil = 0;
         this.notifyStatus({
           connected: true,
+          isAuthorized: true,
           syncing: false,
-          shardCount: shardDocs.length,
+          shardCount: Math.max(this.knownShardIds.size, shardDocs.length),
           lastSyncedAt: nowIso,
+          quotaExceeded: false,
+          fromCache: false,
           error: null,
+        });
+
+        this.persistCacheMeta({
+          lastFetchedAt: fetchedNow,
+          lastFetchedIso: nowIso,
+          shardCount: Math.max(this.knownShardIds.size, shardDocs.length),
         });
 
         if (typeof window !== 'undefined') {
@@ -759,20 +1204,118 @@ class FirebaseSyncEngine {
           );
         }
 
-        // Push back any rescued local records so all other devices receive them immediately
-        if (needsLocalRescuePush) {
-          await this.pushLocalState(false);
+        return {
+          success: true,
+          pulledShards: shardDocs.length,
+          fromCache: false,
+          message: `Đã đồng bộ ${shardDocs.length} gói dữ liệu mới nhất từ Firebase Firestore!`,
+        };
+      } catch (err: any) {
+        if (isFirestoreQuotaError(err)) {
+          const friendly = this.markQuotaExceeded(err);
+          return {
+            success: false,
+            pulledShards: 0,
+            fromCache: true,
+            message: friendly,
+          };
         }
-      },
-      (err) => {
+        const friendly = formatFriendlyFirestoreError(err);
         this.notifyStatus({
-          connected: false,
           syncing: false,
-          error: err?.message || 'Lỗi lắng nghe đồng bộ Firestore.',
+          error: friendly,
         });
-        handleFirestoreError(err, OperationType.LIST, shardsPath);
+        return {
+          success: false,
+          pulledShards: 0,
+          fromCache: true,
+          message: friendly,
+        };
+      } finally {
+        this.isPulling = false;
+        this.activePullPromise = null;
       }
-    );
+    };
+
+    this.activePullPromise = runPull();
+    return this.activePullPromise;
+  }
+
+  /**
+   * Lightweight on-demand sync when switching active class or date in the UI.
+   * Uses localStorage cache first and only fetches missing/stale class or month shards via `where` + `limit`.
+   */
+  async syncScopeOnDemand(scope: { classId?: string; date?: string }): Promise<void> {
+    if (!this.isActive() || this.isQuotaCoolingDown()) return;
+    await this.pullFromFirestore({
+      classId: scope.classId,
+      date: scope.date,
+      includeCore: false,
+      includePreviousMonth: false,
+      force: false,
+    });
+  }
+
+  /**
+   * Explicit manual sync triggered when the user clicks the "Đồng bộ" button.
+   * Pushes only changed local shards and pulls bounded workspace updates (limit 25).
+   */
+  async syncManually(activeClassId?: string): Promise<{
+    success: boolean;
+    writtenShards: number;
+    pulledShards: number;
+    timestamp?: string;
+    message: string;
+  }> {
+    if (!this.isActive()) {
+      return {
+        success: false,
+        writtenShards: 0,
+        pulledShards: 0,
+        message: 'Chưa đăng nhập Google Cloud Firestore.',
+      };
+    }
+
+    // User explicitly clicked "Đồng bộ" -> clear cooldown to allow fresh check
+    this.quotaCooldownUntil = 0;
+
+    // 1. Push only dirty shards (never force-rewrite unchanged shards!)
+    const pushRes = await this.pushLocalState(false);
+    if (!pushRes.success && this.isQuotaCoolingDown()) {
+      return {
+        success: false,
+        writtenShards: pushRes.writtenShards,
+        pulledShards: 0,
+        message: pushRes.message || formatFriendlyFirestoreError('resource-exhausted'),
+      };
+    }
+
+    // 2. Pull bounded shards for the workspace (`where` + `limit(25)`)
+    const pullRes = await this.pullFromFirestore({
+      classId: activeClassId,
+      fullWorkspace: true,
+      force: true,
+    });
+
+    if (!pullRes.success) {
+      return {
+        success: false,
+        writtenShards: pushRes.writtenShards,
+        pulledShards: 0,
+        message: pullRes.message,
+      };
+    }
+
+    return {
+      success: true,
+      writtenShards: pushRes.writtenShards,
+      pulledShards: pullRes.pulledShards,
+      timestamp: this.status.lastSyncedAt || pushRes.timestamp || new Date().toISOString(),
+      message:
+        pushRes.writtenShards > 0
+          ? `Đã đẩy ${pushRes.writtenShards} gói thay đổi và tải ${pullRes.pulledShards} gói mới nhất từ Firebase Firestore!`
+          : `Đã đồng bộ mới nhất (${pullRes.pulledShards} gói dữ liệu) từ Firebase Firestore!`,
+    };
   }
 
   async pushLocalState(forceAll = false): Promise<{
@@ -786,6 +1329,14 @@ class FirebaseSyncEngine {
       return { success: false, writtenShards: 0, message: 'Chưa kết nối Firebase Firestore.' };
     }
 
+    if (this.isQuotaCoolingDown()) {
+      return {
+        success: false,
+        writtenShards: 0,
+        message: this.status.error || formatFriendlyFirestoreError('resource-exhausted'),
+      };
+    }
+
     if (this.isPushing) {
       this.pendingPushAfterCurrent = true;
       return { success: true, writtenShards: 0 };
@@ -795,6 +1346,8 @@ class FirebaseSyncEngine {
     this.notifyStatus({ syncing: true });
 
     let writtenCount = 0;
+    let pushSucceeded = false;
+
     try {
       const localState = this.getLocalStateProvider();
       const includeAccounts =
@@ -805,8 +1358,8 @@ class FirebaseSyncEngine {
       const clientTs = Math.floor(Date.now());
 
       for (const shard of shards) {
-        const serialized = JSON.stringify(shard.data);
-        if (!forceAll && this.lastPushedHashes.get(shard.shardId) === serialized) {
+        const hash = computeCompactHash(JSON.stringify(shard.data));
+        if (!forceAll && this.lastPushedHashes.get(shard.shardId) === hash) {
           continue;
         }
 
@@ -855,9 +1408,12 @@ class FirebaseSyncEngine {
             }
           }
 
-          this.lastPushedHashes.set(shard.shardId, serialized);
+          this.lastPushedHashes.set(shard.shardId, hash);
           writtenCount += 1;
         } catch (err) {
+          if (isFirestoreQuotaError(err)) {
+            throw err;
+          }
           handleFirestoreError(
             err,
             alreadyKnown ? OperationType.UPDATE : OperationType.CREATE,
@@ -866,13 +1422,22 @@ class FirebaseSyncEngine {
         }
       }
 
+      pushSucceeded = true;
       const nowIso = new Date().toISOString();
+      this.quotaCooldownUntil = 0;
       this.notifyStatus({
         connected: true,
         syncing: false,
         shardCount: Math.max(this.knownShardIds.size, shards.length),
         lastSyncedAt: nowIso,
+        quotaExceeded: false,
+        fromCache: false,
         error: null,
+      });
+
+      this.persistCacheMeta({
+        lastFetchedIso: nowIso,
+        shardCount: Math.max(this.knownShardIds.size, shards.length),
       });
 
       if (typeof window !== 'undefined') {
@@ -897,22 +1462,34 @@ class FirebaseSyncEngine {
             : 'Dữ liệu đã khớp mới nhất với Firebase Firestore!',
       };
     } catch (err: any) {
+      if (isFirestoreQuotaError(err)) {
+        const friendly = this.markQuotaExceeded(err);
+        return {
+          success: false,
+          writtenShards: writtenCount,
+          message: friendly,
+        };
+      }
+      const friendly = formatFriendlyFirestoreError(err);
       this.notifyStatus({
         syncing: false,
-        error: err?.message || 'Lỗi đẩy dữ liệu lên Firestore.',
+        error: friendly,
       });
       return {
         success: false,
         writtenShards: writtenCount,
-        message: err?.message || 'Đồng bộ Firebase Firestore thất bại.',
+        message: friendly,
       };
     } finally {
       this.isPushing = false;
-      if (this.pendingPushAfterCurrent) {
+      // Only coalesce pending push if the previous push succeeded and quota is NOT cooling down
+      if (this.pendingPushAfterCurrent && pushSucceeded && !this.isQuotaCoolingDown()) {
         this.pendingPushAfterCurrent = false;
         setTimeout(() => {
           this.pushLocalState(false).catch(() => {});
-        }, 150);
+        }, 1200);
+      } else {
+        this.pendingPushAfterCurrent = false;
       }
     }
   }

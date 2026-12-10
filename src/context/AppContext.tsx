@@ -24,6 +24,7 @@ import {
 } from '../types';
 import { StorageService } from '../services/storage';
 import { FirebaseSyncService, FirebaseSyncStatus } from '../services/firebaseSyncService';
+import { formatFriendlyFirestoreError } from '../firebase';
 
 interface AppContextType {
   // Auth & Session
@@ -528,7 +529,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     refreshAllData();
 
-    // 2b. Bridge Firebase Cloud Firestore Realtime Multi-Device Sync
+    // 2b. Bridge Firebase Cloud Firestore On-Demand + Cache Multi-Device Sync (NO onSnapshot)
     FirebaseSyncService.configureBridge(
       () => StorageService.getFullSyncPayload(),
       (remoteState) => {
@@ -538,29 +539,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
     const unsubFirebaseStatus = FirebaseSyncService.subscribeStatus((st) => {
       setFirebaseSyncStatus(st);
-      if (st.connected && st.isAuthorized) {
+      if (st.quotaExceeded || st.error) {
+        setCloudSyncStatus('error');
+      } else if (st.connected && st.isAuthorized) {
         setCloudSyncStatus(st.syncing ? 'syncing' : 'synced');
         if (st.lastSyncedAt) setLastSyncedTime(st.lastSyncedAt);
       }
     });
     const unsubFirebaseAuth = FirebaseSyncService.subscribeAuth();
 
-    // 3. Background Cloud Sync across devices
-    StorageService.syncWithCloudServer()
-      .then((res) => {
-        refreshAllData();
-        if (res.success) {
-          setCloudSyncStatus(res.persistent === false ? 'error' : 'synced');
-          setLastSyncedTime(new Date().toISOString());
-        } else {
-          setCloudSyncStatus(FirebaseSyncService.isActive() ? 'synced' : 'idle');
-        }
-      })
-      .catch(() => {
-        setCloudSyncStatus(FirebaseSyncService.isActive() ? 'synced' : 'idle');
-      });
+    // 3. One-time initial background sync with server only when Firebase cache isn't already active
+    if (!FirebaseSyncService.isActive()) {
+      StorageService.syncWithCloudServer()
+        .then((res) => {
+          refreshAllData();
+          if (res.success) {
+            setCloudSyncStatus(res.persistent === false ? 'error' : 'synced');
+            setLastSyncedTime(new Date().toISOString());
+          } else {
+            setCloudSyncStatus('idle');
+          }
+        })
+        .catch(() => {
+          setCloudSyncStatus('idle');
+        });
+    }
 
-    // Cross-tab and live sync listeners
+    // Cross-tab and local mutation listeners (NO background polling loops or focus/visibility Firestore storms)
     const handleStorageChange = () => {
       refreshAllData();
     };
@@ -578,74 +583,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     };
 
-    let isSyncingRemote = false;
-    let lastKnownServerTime: number = 0;
-    let lastInteractionTime: number = 0;
-
-    const syncFromRemote = async (force = false) => {
-      if (isSyncingRemote) return;
-      isSyncingRemote = true;
-      try {
-        const res = await StorageService.syncWithCloudServer();
-        refreshAllData();
-        if (res.success) {
-          setCloudSyncStatus(res.persistent === false ? 'error' : 'synced');
-          setLastSyncedTime(new Date().toISOString());
-        }
-      } catch {
-        // silent
-      } finally {
-        isSyncingRemote = false;
-      }
-    };
-
-    // Fast lightweight check every 4 seconds (with cache-busting for Vercel & mobile Safari)
-    const fastCheckRemote = async () => {
-      if (typeof window === 'undefined' || isSyncingRemote) return;
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 4000);
-        const checkRes = await fetch(`/api/sync/check?t=${Date.now()}`, {
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
-        if (checkRes.ok) {
-          const checkData = await checkRes.json();
-          if (checkData.exists && checkData.timestamp) {
-            if (lastKnownServerTime === 0 || checkData.timestamp > lastKnownServerTime) {
-              await syncFromRemote(true);
-              lastKnownServerTime = checkData.timestamp;
-            }
-          }
-        }
-      } catch {
-        // network offline or server starting
-      }
-    };
-
-    const handleVisibilityChange = () => {
-      if (!document.hidden) {
-        syncFromRemote(true);
-      }
-    };
-
     const handleOnline = () => {
-      syncFromRemote(true);
-      StorageService.scheduleCloudSync(50);
+      if (StorageService.hasPendingLocalChanges() && !FirebaseSyncService.isQuotaCoolingDown()) {
+        StorageService.scheduleCloudSync(1500);
+      }
     };
 
     const handleOffline = () => {
       setCloudSyncStatus('error');
     };
 
-    const handleFocus = () => {
-      syncFromRemote(true);
-    };
-
     const handleLocalMutation = () => {
+      if (FirebaseSyncService.isQuotaCoolingDown()) return;
       setCloudSyncStatus('syncing');
-      StorageService.scheduleCloudSync(250);
+      StorageService.scheduleCloudSync(1500);
     };
 
     window.addEventListener('storage', handleStorageChange);
@@ -653,62 +604,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     window.addEventListener('so_thi_dua_cloud_syncing', handleCloudSyncing);
     window.addEventListener('so_thi_dua_cloud_pushed', handleCloudPushed);
     window.addEventListener('so_thi_dua_local_mutation', handleLocalMutation);
-    window.addEventListener('focus', handleFocus);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-
-    // Periodic lightweight check every 4s for background multi-device reflection (critical on Vercel Serverless)
-    const checkIntervalId = setInterval(fastCheckRemote, 4000);
-    // Full sync fallback every 20 seconds
-    const fallbackIntervalId = setInterval(() => syncFromRemote(false), 20000);
-
-    // Realtime Server-Sent Events (SSE) for instant sub-second multi-device sync
-    let eventSource: EventSource | null = null;
-    try {
-      if (typeof window !== 'undefined' && window.EventSource) {
-        eventSource = new EventSource('/api/sync/events');
-        eventSource.onmessage = (event) => {
-          try {
-            const data = JSON.parse(event.data);
-            if (data.type === 'SERVERLESS_MODE') {
-              // On Vercel Serverless, SSE closes cleanly and fastCheckRemote handles polling
-              eventSource?.close();
-              eventSource = null;
-              return;
-            }
-            if (
-              data.type === 'REPORT_APPROVED' ||
-              data.type === 'REPORT_REJECTED' ||
-              data.type === 'NEW_REPORT_SUBMITTED' ||
-              data.type === 'REPORT_UPDATED' ||
-              data.type === 'REPORT_DELETED' ||
-              data.type === 'ATTENDANCE_UPDATED' ||
-              data.type === 'STATE_CHANGED' ||
-              data.type === 'PERMISSIONS_UPDATED' ||
-              data.type === 'OFFICERS_UPDATED' ||
-              data.type === 'class_deleted' ||
-              data.type === 'CLASS_DELETED' ||
-              data.type === 'SYNC_UPDATE'
-            ) {
-              if (data.state && !StorageService.hasPendingLocalChanges()) {
-                StorageService.mergeRemoteStateDirectly(data.state);
-                refreshAllData();
-              } else {
-                syncFromRemote(true);
-              }
-            }
-          } catch {
-            // ignore
-          }
-        };
-        eventSource.onerror = () => {
-          // EventSource will automatically reconnect, fastCheckRemote serves as fallback
-        };
-      }
-    } catch {
-      // SSE unsupported or network error
-    }
 
     return () => {
       window.removeEventListener('storage', handleStorageChange);
@@ -716,13 +613,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.removeEventListener('so_thi_dua_cloud_syncing', handleCloudSyncing);
       window.removeEventListener('so_thi_dua_cloud_pushed', handleCloudPushed);
       window.removeEventListener('so_thi_dua_local_mutation', handleLocalMutation);
-      window.removeEventListener('focus', handleFocus);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      clearInterval(checkIntervalId);
-      clearInterval(fallbackIntervalId);
-      if (eventSource) eventSource.close();
       unsubFirebaseStatus();
       unsubFirebaseAuth();
     };
@@ -1031,13 +923,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.error('Error saving auth session in loginAs:', e);
     }
 
-    // Immediately refresh all data state and sync from cloud when changing roles
+    // Immediately refresh all data from localStorage cache, then do a scoped on-demand read if stale
     refreshAllData();
-    StorageService.syncWithCloudServer()
-      .then((res) => {
-        if (res.updated) refreshAllData();
-      })
-      .catch(() => {});
+    if (FirebaseSyncService.isActive()) {
+      FirebaseSyncService.syncScopeOnDemand({ classId: activeClass.id }).catch(() => {});
+    } else {
+      StorageService.syncWithCloudServer()
+        .then((res) => {
+          if (res.updated) refreshAllData();
+        })
+        .catch(() => {});
+    }
   };
 
   const logout = () => {
@@ -1471,6 +1367,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
       refreshAllData();
+      // On-demand scoped read for the newly selected class (hits localStorage cache first)
+      if (FirebaseSyncService.isActive()) {
+        FirebaseSyncService.syncScopeOnDemand({ classId: target.id }).catch(() => {});
+      }
     }
   };
 
@@ -1828,43 +1728,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   };
 
-  // Cloud Sync Service
+  // Cloud Sync Service (Explicit on-demand sync when user clicks "Đồng bộ")
   const syncCloudNow = useCallback(async (): Promise<{ success: boolean; message: string }> => {
     setCloudSyncStatus('syncing');
     try {
-      // 0. If Firebase Firestore multi-device sync is connected, push all shards immediately
-      let fbRes: { success: boolean; writtenShards: number; timestamp?: string; message?: string } | null = null;
+      // 0. If Firebase Firestore multi-device sync is connected, run bounded on-demand push + pull
       if (FirebaseSyncService.isActive()) {
-        fbRes = await FirebaseSyncService.pushLocalState(true);
+        const activeClassId = StorageService.getClassInfo()?.id || 'cls-11a2';
+        const fbRes = await FirebaseSyncService.syncManually(activeClassId);
+        refreshAllData();
+        if (fbRes.success) {
+          const timeStr = fbRes.timestamp || new Date().toISOString();
+          setCloudSyncStatus('synced');
+          setLastSyncedTime(timeStr);
+          return {
+            success: true,
+            message: fbRes.message,
+          };
+        }
+        setCloudSyncStatus('error');
+        return {
+          success: false,
+          message: formatFriendlyFirestoreError(fbRes.message),
+        };
       }
 
-      // 1. Push unified current state first so server has local updates
+      // 1. Fallback to server API when Firebase Google Cloud is not signed in
       const pushRes = await StorageService.pushToCloudServer();
-      // 2. Pull latest data from cloud server and merge
       const pullRes = await StorageService.syncWithCloudServer();
       refreshAllData();
-      const isFirebaseOk = Boolean(fbRes?.success);
-      const isPersistent = isFirebaseOk || (pushRes.persistent !== false && pullRes.persistent !== false);
+      const isPersistent = pushRes.persistent !== false && pullRes.persistent !== false;
       setCloudSyncStatus(isPersistent ? 'synced' : 'error');
-      const timeStr = fbRes?.timestamp || pushRes.timestamp || new Date().toISOString();
+      const timeStr = pushRes.timestamp || new Date().toISOString();
       setLastSyncedTime(timeStr);
       if (!isPersistent) {
         return {
           success: false,
           message:
             pushRes.warning ||
-            'Hãy nhấn "Đăng nhập Google" để bật đồng bộ đa thiết bị thời gian thực qua Firebase Firestore!',
+            'Hãy nhấn "Đăng nhập Google" để bật đồng bộ đa thiết bị qua Firebase Firestore!',
         };
       }
       return {
         success: true,
-        message: isFirebaseOk
-          ? 'Đã đồng bộ tức thì toàn bộ dữ liệu (Học sinh, Điểm cộng/trừ, Điểm danh) qua Firebase Firestore đa thiết bị!'
-          : 'Dữ liệu toàn trường (Lớp, GVCN, Học sinh, Điểm cộng/trừ, Điểm danh) đã đồng bộ tức thì lên đám mây!',
+        message: 'Dữ liệu toàn trường (Lớp, GVCN, Học sinh, Điểm cộng/trừ, Điểm danh) đã đồng bộ thành công lên đám mây!',
       };
     } catch (err: any) {
       setCloudSyncStatus('error');
-      return { success: false, message: 'Đồng bộ thất bại: ' + (err?.message || 'Lỗi kết nối') };
+      return {
+        success: false,
+        message: formatFriendlyFirestoreError(err),
+      };
     }
   }, [refreshAllData]);
 

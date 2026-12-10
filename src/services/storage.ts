@@ -830,16 +830,19 @@ export const StorageService = {
     }
   },
 
-  // Cloud Auto-Sync Scheduler
-  scheduleCloudSync(delayMs = 100): void {
+  // Cloud Auto-Sync Scheduler (debounced >= 1.5s to coalesce rapid edits and protect Firestore quota)
+  scheduleCloudSync(delayMs = 1500): void {
     if (typeof window === 'undefined') return;
     hasDirtyLocalChanges = true;
+    if (FirebaseSyncService.isQuotaCoolingDown()) {
+      return;
+    }
     if (cloudAutoSyncTimer) {
       clearTimeout(cloudAutoSyncTimer);
     }
     this.saveSyncMeta({ ...this.getSyncMeta(), status: 'syncing' });
     window.dispatchEvent(new Event('so_thi_dua_cloud_syncing'));
-    const effectiveDelay = Math.max(50, delayMs);
+    const effectiveDelay = delayMs === 0 ? 50 : Math.max(1200, delayMs);
     cloudAutoSyncTimer = setTimeout(() => {
       cloudAutoSyncTimer = null;
       this.pushToCloudServer().catch(() => {});
@@ -6348,23 +6351,11 @@ export const StorageService = {
   }> {
     if (typeof window === 'undefined') return { success: false, message: 'SSR' };
 
-    // Serialize concurrent pushes so rapid attendance/score edits are never dropped or reordered
+    // Serialize concurrent pushes without ever entering an infinite retry loop
     if (isPushingToCloud && activePushPromise) {
       pushAgainAfterCurrent = true;
-      await activePushPromise;
-      if (pushAgainAfterCurrent || hasDirtyLocalChanges) {
-        pushAgainAfterCurrent = false;
-        return this.pushToCloudServer();
-      }
-      const meta = this.getSyncMeta();
-      return {
-        success: meta.status === 'synced',
-        message: meta.warning || 'Đã đồng bộ lên máy chủ thành công!',
-        timestamp: meta.lastSyncedAt || undefined,
-        persistent: meta.persistent,
-        storage: meta.storage,
-        warning: meta.warning,
-      };
+      const prevRes = await activePushPromise;
+      return prevRes;
     }
 
     if (cloudAutoSyncTimer) {
@@ -6378,9 +6369,9 @@ export const StorageService = {
     const runPush = async () => {
       try {
         const payload = this.getFullSyncPayload();
-        const isFirebaseActive = FirebaseSyncService.isActive();
+        const isFirebaseActive = FirebaseSyncService.isActive() && !FirebaseSyncService.isQuotaCoolingDown();
 
-        // Push to Firebase Cloud Firestore in parallel when authenticated
+        // Push to Firebase Cloud Firestore in parallel when authenticated and not in quota cooldown
         const firebasePromise = isFirebaseActive
           ? FirebaseSyncService.pushLocalState(false).catch((err) => ({
               success: false,
@@ -6505,10 +6496,12 @@ export const StorageService = {
     activePushPromise = runPush();
     const result = await activePushPromise;
 
-    // If new local edits occurred while this push was in-flight, push again immediately
-    if (pushAgainAfterCurrent || hasDirtyLocalChanges) {
+    // Only coalesce ONE follow-up push if NEW local edits arrived during a SUCCESSFUL push (never loop on error/quota)
+    if (pushAgainAfterCurrent && result.success && !FirebaseSyncService.isQuotaCoolingDown()) {
       pushAgainAfterCurrent = false;
-      return this.pushToCloudServer();
+      this.scheduleCloudSync(1500);
+    } else {
+      pushAgainAfterCurrent = false;
     }
 
     return result;
@@ -7189,8 +7182,8 @@ export const StorageService = {
         window.dispatchEvent(new Event('so_thi_dua_storage_synced'));
       }
 
-      if (hasUnsyncedLocalScores) {
-        this.pushToCloudServer().catch(() => {});
+      if (hasUnsyncedLocalScores && !FirebaseSyncService.isQuotaCoolingDown()) {
+        this.scheduleCloudSync(1500);
       }
 
       return {

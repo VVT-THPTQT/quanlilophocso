@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useApp } from '../../context/AppContext';
 import { AttendanceRecord, AttendanceStatus, AttendanceSession } from '../../types';
 import { ExportService } from '../../services/exportService';
+import { FirebaseSyncService } from '../../services/firebaseSyncService';
 import {
   ClipboardCheck,
   Calendar,
@@ -172,6 +173,16 @@ export const AttendanceManager: React.FC = () => {
 
   // Track previous date and session to prevent leaking local state across date/session switches
   const prevDateSessionRef = useRef(`${selectedDate}_${selectedSession}`);
+
+  // On-demand scoped Firestore pull when switching class or date/month (reads localStorage cache first)
+  useEffect(() => {
+    if (!classInfo?.id || !selectedDate) return;
+    if (!FirebaseSyncService.isActive()) return;
+    FirebaseSyncService.syncScopeOnDemand({
+      classId: classInfo.id,
+      date: selectedDate,
+    }).catch(() => {});
+  }, [classInfo?.id, selectedDate]);
 
   // Sync state when selectedDate, selectedSession or attendance changes, protecting local edits on the ACTIVE view
   useEffect(() => {

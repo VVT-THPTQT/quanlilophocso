@@ -1,6 +1,7 @@
 import React from 'react';
 import { useApp } from '../../context/AppContext';
 import { StorageService } from '../../services/storage';
+import { formatFriendlyFirestoreError } from '../../firebase';
 import { MultiDeviceSyncModal } from './MultiDeviceSyncModal';
 import {
   Bell,
@@ -114,13 +115,17 @@ export const Header: React.FC<HeaderProps> = ({ onOpenNotifications, onOpenMobil
   };
 
   const isFirebaseLive = Boolean(firebaseSyncStatus?.connected && firebaseSyncStatus?.isAuthorized);
+  const friendlyFirebaseError = firebaseSyncStatus?.error
+    ? formatFriendlyFirestoreError(firebaseSyncStatus.error)
+    : null;
 
   const serverSaveState: 'saving' | 'saved' | 'warning' | 'error' | 'idle' = (() => {
     if (isOffline) return 'error';
     if (isHeaderSyncing || cloudSyncStatus === 'syncing' || firebaseSyncStatus?.syncing) return 'saving';
-    if (isFirebaseLive) return 'saved';
+    if (firebaseSyncStatus?.quotaExceeded) return 'warning';
+    if (isFirebaseLive && !friendlyFirebaseError) return 'saved';
     if (syncMeta.persistent === false || syncMeta.storage === 'vercel-tmp') return 'warning';
-    if (cloudSyncStatus === 'error') return 'error';
+    if (cloudSyncStatus === 'error' || friendlyFirebaseError) return 'error';
     if (cloudSyncStatus === 'synced' || syncMeta.status === 'synced') return 'saved';
     return 'idle';
   })();
@@ -157,24 +162,25 @@ export const Header: React.FC<HeaderProps> = ({ onOpenNotifications, onOpenMobil
         };
       case 'saved':
         return {
-          label: isFirebaseLive ? 'Cloud Live' : 'Đã lưu server',
+          label: isFirebaseLive ? 'Cloud Sync' : 'Đã lưu server',
           dotClass: 'bg-emerald-500',
           btnClass: 'bg-emerald-50/70 text-emerald-800 border-emerald-200 hover:bg-emerald-100/70',
           tooltip: isFirebaseLive
-            ? `Đang đồng bộ đa thiết bị thời gian thực qua Firebase (${firebaseSyncStatus.userEmail})${
+            ? `Đã kết nối Firebase Cloud (${firebaseSyncStatus.userEmail}) • Đồng bộ theo nhu cầu & bộ nhớ đệm${
                 formattedLastSaved ? ` • Cập nhật lúc ${formattedLastSaved}` : ''
               }`
             : formattedLastSaved
-            ? `Dữ liệu đã lưu thành công lên server lúc ${formattedLastSaved} — Nhấn để bật đồng bộ đa thiết bị`
-            : 'Dữ liệu đã lưu thành công lên server — Nhấn để bật đồng bộ đa thiết bị',
+            ? `Dữ liệu đã lưu thành công lên server lúc ${formattedLastSaved} — Nhấn để mở trung tâm đồng bộ`
+            : 'Dữ liệu đã lưu thành công lên server — Nhấn để mở trung tâm đồng bộ',
         };
       case 'warning':
         return {
-          label: 'Bật đồng bộ Cloud',
+          label: firebaseSyncStatus?.quotaExceeded ? 'Hết hạn mức ngày' : 'Bật đồng bộ Cloud',
           dotClass: 'bg-amber-500 animate-pulse',
           btnClass: 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100/80',
-          tooltip:
-            'Nhấn để đăng nhập Google và bật đồng bộ đa thiết bị thời gian thực qua Firebase Cloud Firestore',
+          tooltip: firebaseSyncStatus?.quotaExceeded
+            ? friendlyFirebaseError || 'Đã tạm hết hạn mức đồng bộ miễn phí trong ngày. Dữ liệu vẫn được lưu an toàn trên thiết bị.'
+            : 'Nhấn để đăng nhập Google và bật đồng bộ đa thiết bị qua Firebase Cloud Firestore',
         };
       case 'error':
         return {
@@ -183,7 +189,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenNotifications, onOpenMobil
           btnClass: 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100',
           tooltip: isOffline
             ? 'Mất kết nối mạng — Dữ liệu đang lưu tạm trên máy và sẽ tự đồng bộ khi có mạng'
-            : syncMeta.warning || 'Chưa lưu được lên server — Nhấn để thử đồng bộ lại',
+            : friendlyFirebaseError || syncMeta.warning || 'Chưa lưu được lên server — Nhấn để thử đồng bộ lại',
         };
       default:
         return {

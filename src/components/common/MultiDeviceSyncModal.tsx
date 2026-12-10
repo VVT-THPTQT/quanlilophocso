@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { MediaService } from '../../services/mediaService';
+import { formatFriendlyFirestoreError } from '../../firebase';
 import {
   X,
   Cloud,
@@ -101,7 +102,7 @@ export const MultiDeviceSyncModal: React.FC<MultiDeviceSyncModalProps> = ({
   const isFirebaseLive = Boolean(firebaseSyncStatus?.connected && firebaseSyncStatus?.isAuthorized);
   const isVercelEphemeral = !isFirebaseLive && cloudHealth?.platform === 'vercel' && !cloudHealth.persistent;
   const storageLabelMap: Record<string, string> = {
-    'firebase-firestore': 'Firebase Cloud Firestore (Đồng bộ đa thiết bị thời gian thực)',
+    'firebase-firestore': 'Firebase Cloud Firestore (Đồng bộ theo nhu cầu & bộ nhớ đệm)',
     redis: 'Upstash Redis / Vercel KV (Lưu vĩnh viễn)',
     'vercel-blob': 'Vercel Blob Storage (Lưu vĩnh viễn)',
     'firebase-rtdb': 'Firebase Realtime DB (Lưu vĩnh viễn)',
@@ -244,7 +245,7 @@ export const MultiDeviceSyncModal: React.FC<MultiDeviceSyncModalProps> = ({
                     }`}
                   />
                   <h4 className="font-black text-xs sm:text-sm text-slate-900">
-                    Đồng Bộ Đa Thiết Bị Thời Gian Thực (Firebase Cloud Firestore)
+                    Đồng Bộ Đa Thiết Bị Tiết Kiệm Quota (Firebase Cloud Firestore)
                   </h4>
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
@@ -258,11 +259,11 @@ export const MultiDeviceSyncModal: React.FC<MultiDeviceSyncModalProps> = ({
                 </div>
                 {isFirebaseLive ? (
                   <p className="text-xs text-emerald-950 leading-relaxed">
-                    Đã kết nối tài khoản Google <strong>{firebaseSyncStatus.userEmail}</strong> ({firebaseSyncStatus.shardCount} gói dữ liệu đồng bộ). Mọi điểm cộng, điểm trừ và điểm danh trên máy tính, điện thoại và Vercel tự động đồng bộ tức thì!
+                    Đã kết nối tài khoản Google <strong>{firebaseSyncStatus.userEmail}</strong> ({firebaseSyncStatus.shardCount} gói dữ liệu). Dữ liệu hiển thị tức thì từ bộ nhớ đệm thiết bị và tự động đồng bộ theo nhu cầu khi đăng nhập, đổi lớp/ngày hoặc bấm nút "Đồng bộ".
                   </p>
                 ) : (
                   <p className="text-xs text-slate-700 leading-relaxed">
-                    Đăng nhập 1 lần bằng tài khoản Google GVCN (<strong>votrietqt@gmail.com</strong>) trên máy tính và điện thoại để đồng bộ tự động, bền vững và tức thì trên mọi thiết bị — không cần cấu hình biến môi trường Vercel hay Redis.
+                    Đăng nhập 1 lần bằng tài khoản Google GVCN (<strong>votrietqt@gmail.com</strong>) trên máy tính và điện thoại để đồng bộ dữ liệu bền vững, tiết kiệm lượt đọc và hiển thị tức thì từ bộ nhớ đệm.
                   </p>
                 )}
               </div>
@@ -297,7 +298,7 @@ export const MultiDeviceSyncModal: React.FC<MultiDeviceSyncModalProps> = ({
             {firebaseSyncStatus?.error && (
               <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-medium flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                <span>{firebaseSyncStatus.error}</span>
+                <span>{formatFriendlyFirestoreError(firebaseSyncStatus.error)}</span>
               </div>
             )}
           </div>

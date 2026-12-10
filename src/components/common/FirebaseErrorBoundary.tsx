@@ -1,10 +1,12 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { formatFriendlyFirestoreError, isFirestoreQuotaError } from '../../firebase';
 
 interface State {
   hasError: boolean;
   errorMessage: string;
   isPermissionError: boolean;
+  isQuotaError: boolean;
 }
 
 export class FirebaseErrorBoundary extends React.Component<
@@ -17,43 +19,25 @@ export class FirebaseErrorBoundary extends React.Component<
       hasError: false,
       errorMessage: '',
       isPermissionError: false,
+      isQuotaError: false,
     };
   }
 
   static getDerivedStateFromError(error: Error): State {
     const rawMsg = error?.message || 'Đã xảy ra lỗi không mong muốn.';
-    let friendlyMsg = rawMsg;
-    let isPermissionError = false;
-
-    try {
-      const parsed = JSON.parse(rawMsg);
-      if (parsed && typeof parsed.error === 'string') {
-        if (
-          parsed.error.includes('permission-denied') ||
-          parsed.error.includes('Missing or insufficient permissions')
-        ) {
-          isPermissionError = true;
-          friendlyMsg =
-            'Tài khoản hiện tại không đủ quyền truy cập dữ liệu đồng bộ đám mây. Vui lòng đăng nhập lại bằng tài khoản Google GVCN (votrietqt@gmail.com).';
-        } else {
-          friendlyMsg = parsed.error;
-        }
-      }
-    } catch {
-      if (
-        rawMsg.includes('permission-denied') ||
-        rawMsg.includes('Missing or insufficient permissions')
-      ) {
-        isPermissionError = true;
-        friendlyMsg =
-          'Không đủ quyền truy cập dữ liệu đồng bộ đám mây. Vui lòng thử tải lại trang hoặc đăng nhập lại Google.';
-      }
-    }
+    const isQuotaError = isFirestoreQuotaError(error);
+    const friendlyMsg = formatFriendlyFirestoreError(error);
+    const lower = rawMsg.toLowerCase();
+    const isPermissionError =
+      !isQuotaError &&
+      (lower.includes('permission-denied') ||
+        lower.includes('missing or insufficient permissions'));
 
     return {
       hasError: true,
       errorMessage: friendlyMsg,
       isPermissionError,
+      isQuotaError,
     };
   }
 
@@ -62,7 +46,12 @@ export class FirebaseErrorBoundary extends React.Component<
   }
 
   handleReset = () => {
-    this.setState({ hasError: false, errorMessage: '', isPermissionError: false });
+    this.setState({
+      hasError: false,
+      errorMessage: '',
+      isPermissionError: false,
+      isQuotaError: false,
+    });
   };
 
   handleReload = () => {
@@ -82,7 +71,9 @@ export class FirebaseErrorBoundary extends React.Component<
               </div>
               <div className="space-y-1">
                 <h2 className="text-base font-bold text-slate-900">
-                  {this.state.isPermissionError
+                  {this.state.isQuotaError
+                    ? 'Tạm đạt giới hạn đồng bộ miễn phí trong ngày'
+                    : this.state.isPermissionError
                     ? 'Cần xác thực quyền đồng bộ'
                     : 'Hệ thống gặp sự cố tạm thời'}
                 </h2>
