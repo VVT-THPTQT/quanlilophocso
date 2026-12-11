@@ -715,6 +715,13 @@ class FirebaseSyncEngine {
           message: 'Trình duyệt đang chặn cửa sổ bật lên (popup). Vui lòng cho phép popup và thử lại.',
         };
       }
+      if (code === 'auth/unauthorized-domain') {
+        const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'tên miền hiện tại';
+        return {
+          success: false,
+          message: `Tên miền "${currentHost}" chưa được cấp phép trong Firebase Authentication. Vui lòng vào Firebase Console > Authentication > Settings > Authorized domains và thêm "${currentHost}".`,
+        };
+      }
       return {
         success: false,
         message: `Đăng nhập Google thất bại: ${formatFriendlyFirestoreError(error)}`,
