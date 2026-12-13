@@ -11,6 +11,7 @@ import {
   RefreshCw,
   ArrowRightLeft,
   ArrowRight,
+  FileText,
 } from 'lucide-react';
 import { ClassInfo, Student, SubjectItem, SubjectScore } from '../../types';
 import { GRADEBOOK_SUBJECTS, GradebookService } from '../../services/gradebookService';
@@ -70,6 +71,31 @@ const EditableScoreCell: React.FC<EditableScoreCellProps> = ({
     setDraft(displayStr);
   }, [displayStr]);
 
+  if (!isScored) {
+    const qVal = GradebookService.parseQualitativeGrade(value) ?? '';
+    return (
+      <select
+        value={qVal}
+        onChange={(e) => {
+          const next = e.target.value === 'Đ' || e.target.value === 'CĐ' ? e.target.value : null;
+          onCommit(next);
+        }}
+        title="Chọn Đạt (Đ) hoặc Chưa đạt (CĐ)"
+        className={`w-14 px-1 py-1 text-center rounded-md border border-transparent hover:border-slate-300 focus:border-indigo-500 focus:bg-white bg-transparent font-extrabold outline-none transition-colors cursor-pointer ${
+          qVal === 'Đ'
+            ? 'text-emerald-700 bg-emerald-50/70'
+            : qVal === 'CĐ'
+            ? 'text-rose-700 bg-rose-50/70'
+            : 'text-slate-400'
+        }`}
+      >
+        <option value="">-</option>
+        <option value="Đ">Đạt</option>
+        <option value="CĐ">CĐ</option>
+      </select>
+    );
+  }
+
   const commitDraft = () => {
     const trimmed = draft.trim();
     if (!trimmed || trimmed === '-' || trimmed === '--') {
@@ -77,24 +103,13 @@ const EditableScoreCell: React.FC<EditableScoreCellProps> = ({
       onCommit(null);
       return;
     }
-    if (isScored) {
-      const parsed = parseScoreCell(trimmed);
-      if (parsed !== null) {
-        setDraft(String(parsed));
-        onCommit(parsed);
-      } else {
-        // Revert to last valid value if invalid input
-        setDraft(displayStr);
-      }
+    const parsed = parseScoreCell(trimmed);
+    if (parsed !== null) {
+      setDraft(String(parsed));
+      onCommit(parsed);
     } else {
-      const evalRes = parseEvaluatedRemarkCell(trimmed);
-      if (evalRes) {
-        setDraft(evalRes);
-        onCommit(evalRes);
-      } else {
-        setDraft(trimmed);
-        onCommit(trimmed);
-      }
+      // Revert to last valid value if invalid input
+      setDraft(displayStr);
     }
   };
 
@@ -140,6 +155,7 @@ export const ImageGradebookImportModal: React.FC<ImageGradebookImportModalProps>
 
   const [importMode, setImportMode] = useState<ExcelImportMode>(defaultMode);
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const [imageBase64, setImageBase64] = useState<string | null>(null);
   const [imageMimeType, setImageMimeType] = useState<string>('image/jpeg');
   const [isDragging, setIsDragging] = useState(false);
@@ -220,16 +236,18 @@ export const ImageGradebookImportModal: React.FC<ImageGradebookImportModalProps>
         scoreKeys.forEach((k) => {
           const rawVal = row?.[k];
           if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') return;
+          if (!currentSubject.isScored) {
+            const qVal = GradebookService.parseQualitativeGrade(rawVal);
+            if (qVal !== null) {
+              parsedValues[k] = qVal;
+              hasAnyValue = true;
+            }
+            return;
+          }
           const num = parseScoreCell(rawVal);
           if (num !== null) {
             parsedValues[k] = num;
             hasAnyValue = true;
-          } else if (!currentSubject.isScored && k !== 'avgScore') {
-            const evalRes = parseEvaluatedRemarkCell(rawVal);
-            if (evalRes) {
-              parsedValues.comment = evalRes;
-              hasAnyValue = true;
-            }
           }
         });
 
@@ -345,17 +363,45 @@ export const ImageGradebookImportModal: React.FC<ImageGradebookImportModalProps>
     [defaultMode, currentSubject.name, currentSubject.id, selectedSemester, classInfo.name, students, mapAiRowsToMatches]
   );
 
-  const processImageFile = useCallback(
+  const processUploadedFile = useCallback(
     async (file: File | Blob) => {
       setScanError(null);
       try {
+        const fileName = file instanceof File ? file.name : '';
+        const isPdf =
+          file.type === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf');
+
+        if (isPdf) {
+          if (file.size > 10 * 1024 * 1024) {
+            setScanError('File PDF quá lớn (vượt quá 10MB). Vui lòng chọn file PDF phiếu điểm nhỏ hơn 10MB.');
+            return;
+          }
+          const base64 = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+              const result = String(reader.result || '');
+              const idx = result.indexOf(',');
+              resolve(idx >= 0 ? result.slice(idx + 1) : result);
+            };
+            reader.onerror = () => reject(new Error('Không thể đọc tệp PDF.'));
+            reader.readAsDataURL(file);
+          });
+          setUploadedFileName(fileName || 'Phieu_diem_VNEDU.pdf');
+          setImagePreviewUrl('pdf://uploaded');
+          setImageBase64(base64);
+          setImageMimeType('application/pdf');
+          await scanImageWithAI(base64, 'application/pdf');
+          return;
+        }
+
         const compressed = await compressImageForAI(file, 2800, 0.9);
+        setUploadedFileName(fileName || 'Anh_phieu_diem_VNEDU.jpg');
         setImagePreviewUrl(compressed.previewUrl);
         setImageBase64(compressed.base64);
         setImageMimeType(compressed.mimeType);
         await scanImageWithAI(compressed.base64, compressed.mimeType);
       } catch (err: any) {
-        setScanError(err?.message || 'Không thể xử lý ảnh đã chọn.');
+        setScanError(err?.message || 'Không thể xử lý tệp PDF/ảnh đã chọn.');
       }
     },
     [scanImageWithAI]
@@ -372,7 +418,7 @@ export const ImageGradebookImportModal: React.FC<ImageGradebookImportModalProps>
           const blob = items[i].getAsFile();
           if (blob) {
             e.preventDefault();
-            await processImageFile(blob);
+            await processUploadedFile(blob);
             return;
           }
         }
@@ -380,7 +426,7 @@ export const ImageGradebookImportModal: React.FC<ImageGradebookImportModalProps>
     };
     window.addEventListener('paste', handleGlobalPaste);
     return () => window.removeEventListener('paste', handleGlobalPaste);
-  }, [isOpen, processImageFile]);
+  }, [isOpen, processUploadedFile]);
 
   const handlePasteFromClipboardButton = async () => {
     setScanError(null);
@@ -394,7 +440,7 @@ export const ImageGradebookImportModal: React.FC<ImageGradebookImportModalProps>
         const imageType = item.types.find((t) => t.startsWith('image/'));
         if (imageType) {
           const blob = await item.getType(imageType);
-          await processImageFile(blob);
+          await processUploadedFile(blob);
           return;
         }
       }
@@ -516,6 +562,7 @@ export const ImageGradebookImportModal: React.FC<ImageGradebookImportModalProps>
 
   const handleReset = () => {
     setImagePreviewUrl(null);
+    setUploadedFileName(null);
     setImageBase64(null);
     setParsedRows([]);
     setScanSummary(null);
@@ -601,10 +648,10 @@ export const ImageGradebookImportModal: React.FC<ImageGradebookImportModalProps>
             </div>
             <div>
               <h3 className="text-sm sm:text-base font-black tracking-wide">
-                Dán Ảnh Phiếu Điểm / Sổ Điểm VNEDU
+                Nhập Phiếu Điểm / Sổ Điểm VNEDU (PDF & Ảnh)
               </h3>
               <p className="text-[11px] text-blue-100 font-medium">
-                Lớp {classInfo.name} • {semLabel} • Nhấn Ctrl+V để dán ảnh chụp màn hình VNEDU hoặc chọn ảnh từ máy
+                Lớp {classInfo.name} • {semLabel} • Tải file PDF xuất từ VNEDU hoặc nhấn Ctrl+V dán ảnh chụp màn hình
               </p>
             </div>
           </div>
@@ -632,10 +679,15 @@ export const ImageGradebookImportModal: React.FC<ImageGradebookImportModalProps>
                   e.preventDefault();
                   setIsDragging(false);
                   const dropped = e.dataTransfer.files?.[0];
-                  if (dropped && dropped.type.startsWith('image/')) {
-                    processImageFile(dropped);
+                  if (
+                    dropped &&
+                    (dropped.type.startsWith('image/') ||
+                      dropped.type === 'application/pdf' ||
+                      dropped.name.toLowerCase().endsWith('.pdf'))
+                  ) {
+                    processUploadedFile(dropped);
                   } else {
-                    setScanError('Vui lòng thả tệp hình ảnh (PNG, JPG, WEBP...).');
+                    setScanError('Vui lòng thả file PDF phiếu điểm VNEDU hoặc tệp hình ảnh (PNG, JPG, WEBP...).');
                   }
                 }}
                 onClick={() => fileInputRef.current?.click()}
@@ -648,40 +700,41 @@ export const ImageGradebookImportModal: React.FC<ImageGradebookImportModalProps>
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="image/*,.pdf,application/pdf"
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
-                    if (f) processImageFile(f);
+                    if (f) processUploadedFile(f);
                   }}
                 />
                 <div className="w-12 h-12 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center mx-auto mb-3">
-                  <ClipboardPaste className="w-6 h-6" />
+                  <FileText className="w-6 h-6" />
                 </div>
                 <p className="text-sm font-black text-slate-800">
-                  Nhấn <kbd className="px-1.5 py-0.5 bg-white border border-slate-300 rounded text-xs">Ctrl + V</kbd> để dán ảnh phiếu điểm VNEDU, hoặc bấm chọn ảnh
+                  Bấm để chọn File PDF phiếu điểm VNEDU, kéo thả vào đây, hoặc nhấn{' '}
+                  <kbd className="px-1.5 py-0.5 bg-white border border-slate-300 rounded text-xs">Ctrl + V</kbd> dán ảnh
                 </p>
                 <p className="text-xs text-slate-500 mt-1.5">
-                  Hỗ trợ ảnh chụp Sổ điểm chi tiết 1 môn trên VNEDU, Bảng tổng hợp điểm các môn của lớp, hoặc Phiếu điểm cá nhân của học sinh
+                  Hỗ trợ File PDF bảng điểm chi tiết xuất từ VNEDU (môn điểm số lẫn môn nhận xét Đ/CĐ như GDĐP, GDTC, HĐTN), ảnh chụp sổ điểm và phiếu điểm cá nhân
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center justify-center gap-2.5">
                 <button
                   type="button"
-                  onClick={handlePasteFromClipboardButton}
+                  onClick={() => fileInputRef.current?.click()}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold shadow-sm cursor-pointer active:scale-95 transition-all"
                 >
-                  <ClipboardPaste className="w-4 h-4" />
-                  <span>Dán Ảnh Từ Clipboard</span>
+                  <Upload className="w-4 h-4" />
+                  <span>Chọn File PDF / Ảnh Từ Máy</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={handlePasteFromClipboardButton}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-bold cursor-pointer transition-all"
                 >
-                  <Upload className="w-4 h-4 text-slate-600" />
-                  <span>Chọn Ảnh Từ Thiết Bị</span>
+                  <ClipboardPaste className="w-4 h-4 text-slate-600" />
+                  <span>Dán Ảnh Từ Clipboard</span>
                 </button>
               </div>
 
@@ -697,20 +750,27 @@ export const ImageGradebookImportModal: React.FC<ImageGradebookImportModalProps>
               {/* Top Preview & Mode Bar */}
               <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row gap-3 items-start sm:items-center justify-between">
                 <div className="flex items-center gap-3 min-w-0">
-                  <img
-                    src={imagePreviewUrl}
-                    alt="Ảnh phiếu điểm VNEDU"
-                    className="w-20 h-14 object-cover rounded-xl border border-slate-300 shadow-2xs shrink-0 bg-white"
-                  />
+                  {imageMimeType === 'application/pdf' ? (
+                    <div className="w-20 h-14 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 flex flex-col items-center justify-center shrink-0">
+                      <FileText className="w-5 h-5" />
+                      <span className="text-[9px] font-black uppercase mt-0.5">PDF VNEDU</span>
+                    </div>
+                  ) : (
+                    <img
+                      src={imagePreviewUrl}
+                      alt="Ảnh phiếu điểm VNEDU"
+                      className="w-20 h-14 object-cover rounded-xl border border-slate-300 shadow-2xs shrink-0 bg-white"
+                    />
+                  )}
                   <div className="min-w-0">
                     <div className="font-black text-slate-900 flex items-center gap-1.5">
                       <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                      <span>
+                      <span className="truncate">
                         {isScanning
-                          ? 'Đang quét ảnh phiếu điểm VNEDU...'
+                          ? 'Đang đọc phiếu điểm VNEDU...'
                           : detectedSubjectLabel
                           ? `Nhận diện: ${detectedSubjectLabel}`
-                          : 'Ảnh phiếu điểm VNEDU'}
+                          : uploadedFileName || 'Phiếu điểm VNEDU'}
                       </span>
                     </div>
                     {scanSummary && (
@@ -727,10 +787,12 @@ export const ImageGradebookImportModal: React.FC<ImageGradebookImportModalProps>
                     className="px-2.5 py-1.5 rounded-lg bg-white border border-indigo-400 font-bold text-indigo-900 outline-none"
                   >
                     <option value="subject_semester">
-                      Lưu vào môn {currentSubject.name} (TX, GK, CK, ĐTB)
+                      Lưu vào môn {currentSubject.name}{' '}
+                      {currentSubject.isScored ? '(TX, GK, CK, ĐTB)' : '(TX, GK, CK - Đạt/Chưa đạt)'}
                     </option>
                     <option value="subject_year">
-                      Lưu vào môn {currentSubject.name} Cả năm (HK1, HK2, CN)
+                      Lưu vào môn {currentSubject.name} Cả năm{' '}
+                      {currentSubject.isScored ? '(HK1, HK2, CN)' : '(KQ HK1, HK2, CN)'}
                     </option>
                     <option value="multi_subject_summary">
                       Lưu vào Bảng ĐTB nhiều môn ({semLabel})
@@ -755,8 +817,8 @@ export const ImageGradebookImportModal: React.FC<ImageGradebookImportModalProps>
                     onClick={handleReset}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-bold cursor-pointer disabled:opacity-50"
                   >
-                    <ClipboardPaste className="w-3.5 h-3.5" />
-                    <span>Dán ảnh khác</span>
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Chọn tệp khác</span>
                   </button>
                 </div>
               </div>
@@ -828,7 +890,7 @@ export const ImageGradebookImportModal: React.FC<ImageGradebookImportModalProps>
                           >
                             {SEMESTER_SCORE_COLS.map((c) => (
                               <option key={c.key} value={c.key}>
-                                {c.label}
+                                {c.key === 'avgScore' && !currentSubject.isScored ? 'KQ' : c.label}
                               </option>
                             ))}
                           </select>
@@ -840,7 +902,7 @@ export const ImageGradebookImportModal: React.FC<ImageGradebookImportModalProps>
                           >
                             {SEMESTER_SCORE_COLS.map((c) => (
                               <option key={c.key} value={c.key}>
-                                {c.label}
+                                {c.key === 'avgScore' && !currentSubject.isScored ? 'KQ' : c.label}
                               </option>
                             ))}
                           </select>
@@ -909,7 +971,9 @@ export const ImageGradebookImportModal: React.FC<ImageGradebookImportModalProps>
                               <th className="py-2 px-1.5 border-r border-slate-200 text-center bg-blue-100/70 text-blue-900">
                                 ĐĐGck
                               </th>
-                              <th className="py-2 px-1.5 border-r border-slate-200 text-center">ĐTB</th>
+                              <th className="py-2 px-1.5 border-r border-slate-200 text-center">
+                                {currentSubject.isScored ? 'ĐTB' : 'KQ'}
+                              </th>
                               <th className="py-2 px-2">Nhận xét</th>
                             </>
                           )}

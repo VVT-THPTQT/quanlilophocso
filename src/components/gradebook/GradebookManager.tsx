@@ -75,6 +75,7 @@ export const GradebookManager: React.FC = () => {
 
   // Search & filter within the student roster
   const [studentSearch, setStudentSearch] = useState('');
+  const [bulkQualCol, setBulkQualCol] = useState<'tx1' | 'tx2' | 'tx3' | 'tx4' | 'tx5' | 'gk' | 'ck'>('tx1');
 
   // Active Subject Object: Dynamically resolved from classSubjectTeachers or default fallback
   const currentSubject = useMemo(() => {
@@ -131,7 +132,7 @@ export const GradebookManager: React.FC = () => {
     setTimeout(() => setStatusMessage(null), 4000);
   };
 
-  // Cell Value Change Handler with numerical range validation (0 - 10)
+  // Cell Value Change Handler (supports 0-10 numeric scores OR 'Đ'/'CĐ' qualitative grades)
   const handleScoreChange = (
     studentId: string,
     field: 'tx1' | 'tx2' | 'tx3' | 'tx4' | 'tx5' | 'gk' | 'ck' | 'comment' | 'avgHK1' | 'avgHK2' | 'avgYear',
@@ -145,9 +146,27 @@ export const GradebookManager: React.FC = () => {
           return { ...row, comment: rawVal };
         }
 
+        // Non-scored qualitative subject handling (GDTC, GDĐP, HĐTN: Đ / CĐ)
+        if (!currentSubject.isScored) {
+          const parsedQual = rawVal.trim() === '' ? null : GradebookService.parseQualitativeGrade(rawVal);
+          if (rawVal.trim() !== '' && !parsedQual) {
+            return row;
+          }
+          const newRow: SubjectScore = { ...row, [field]: parsedQual };
+          if (selectedSemester === 'year') {
+            const h1 = field === 'avgHK1' ? parsedQual : newRow.avgHK1 ?? null;
+            const h2 = field === 'avgHK2' ? parsedQual : newRow.avgHK2 ?? null;
+            newRow.avgYear = GradebookService.calculateYearRemark(h1, h2);
+            newRow.avgScore = newRow.avgYear;
+          } else {
+            newRow.avgScore = GradebookService.calculateRemarkResultHK(newRow);
+          }
+          return newRow;
+        }
+
         // Numerical score handling
         if (rawVal.trim() === '') {
-          const newRow = { ...row, [field]: null };
+          const newRow: SubjectScore = { ...row, [field]: null };
           if (selectedSemester === 'year') {
             const h1 = field === 'avgHK1' ? null : newRow.avgHK1 ?? null;
             const h2 = field === 'avgHK2' ? null : newRow.avgHK2 ?? null;
@@ -166,7 +185,7 @@ export const GradebookManager: React.FC = () => {
 
         // Round to 1 decimal place
         const formatted = Math.round(parsed * 10) / 10;
-        const newRow = { ...row, [field]: formatted };
+        const newRow: SubjectScore = { ...row, [field]: formatted };
 
         if (selectedSemester === 'year') {
           const h1 = field === 'avgHK1' ? formatted : newRow.avgHK1 ?? null;
@@ -184,6 +203,27 @@ export const GradebookManager: React.FC = () => {
       GradebookService.saveSubjectScores(selectedClassId, selectedSemester, selectedSubjectId, updated);
       return updated;
     });
+  };
+
+  // Bulk fill Đạt / Chưa đạt / Clear for an entire column on qualitative subjects
+  const handleBulkFillQualitative = (
+    col: 'tx1' | 'tx2' | 'tx3' | 'tx4' | 'tx5' | 'gk' | 'ck',
+    val: 'Đ' | 'CĐ' | null
+  ) => {
+    if (isLockedAll || currentSubject.isScored) return;
+    setScores((prevScores) => {
+      const updated = prevScores.map((row) => {
+        if (row.isLocked) return row;
+        const nextRow: SubjectScore = { ...row, [col]: val };
+        nextRow.avgScore = GradebookService.calculateRemarkResultHK(nextRow);
+        return nextRow;
+      });
+      GradebookService.saveSubjectScores(selectedClassId, selectedSemester, selectedSubjectId, updated);
+      return updated;
+    });
+    const colLabel = col === 'gk' ? 'ĐĐGgk' : col === 'ck' ? 'ĐĐGck' : col.toUpperCase();
+    const valLabel = val === 'Đ' ? 'Đạt (Đ)' : val === 'CĐ' ? 'Chưa đạt (CĐ)' : 'trống';
+    showNotification(`Đã cập nhật toàn bộ cột ${colLabel} thành "${valLabel}" cho cả lớp!`, 'success');
   };
 
   // Keyboard Navigation: Enter or Down moves down; Up moves up; Tab moves across
@@ -254,15 +294,27 @@ export const GradebookManager: React.FC = () => {
               count++;
             }
           } else if (startColKey === 'avgHK1' || startColKey === 'avgHK2' || startColKey === 'avgYear') {
-            const rawVal = rowData[0]?.trim().replace(',', '.');
-            const num = parseFloat(rawVal);
-            if (!isNaN(num) && num >= 0 && num <= 10) {
-              record[startColKey] = Math.round(num * 10) / 10;
-              count++;
-            }
-            if (startColKey === 'avgHK1' || startColKey === 'avgHK2') {
-              record.avgYear = GradebookService.calculateYearTBM(record.avgHK1 ?? null, record.avgHK2 ?? null);
-              record.avgScore = record.avgYear;
+            const rawVal = rowData[0]?.trim() || '';
+            if (!currentSubject.isScored) {
+              const q = GradebookService.parseQualitativeGrade(rawVal);
+              if (q) {
+                record[startColKey] = q;
+                count++;
+              }
+              if (startColKey === 'avgHK1' || startColKey === 'avgHK2') {
+                record.avgYear = GradebookService.calculateYearRemark(record.avgHK1, record.avgHK2);
+                record.avgScore = record.avgYear;
+              }
+            } else {
+              const num = parseFloat(rawVal.replace(',', '.'));
+              if (!isNaN(num) && num >= 0 && num <= 10) {
+                record[startColKey] = Math.round(num * 10) / 10;
+                count++;
+              }
+              if (startColKey === 'avgHK1' || startColKey === 'avgHK2') {
+                record.avgYear = GradebookService.calculateYearTBM(record.avgHK1 ?? null, record.avgHK2 ?? null);
+                record.avgScore = record.avgYear;
+              }
             }
           } else {
             for (let c = 0; c < rowData.length; c++) {
@@ -270,25 +322,33 @@ export const GradebookManager: React.FC = () => {
               if (colIdx >= scoreCols.length) break;
               const targetCol = scoreCols[colIdx];
 
-              const raw = rowData[c]?.trim().replace(',', '.');
+              const raw = rowData[c]?.trim() || '';
               if (raw === '') {
                 record[targetCol] = null;
+              } else if (!currentSubject.isScored) {
+                const q = GradebookService.parseQualitativeGrade(raw);
+                if (q) {
+                  record[targetCol] = q;
+                  count++;
+                }
               } else {
-                const num = parseFloat(raw);
+                const num = parseFloat(raw.replace(',', '.'));
                 if (!isNaN(num) && num >= 0 && num <= 10) {
                   record[targetCol] = Math.round(num * 10) / 10;
                   count++;
                 }
               }
             }
-            record.avgScore = GradebookService.calculateTBMHK(record, currentSubject.isScored);
+            record.avgScore = currentSubject.isScored
+              ? GradebookService.calculateTBMHK(record, true)
+              : GradebookService.calculateRemarkResultHK(record);
           }
 
           updated[targetRowIdx] = record;
         }
 
         GradebookService.saveSubjectScores(selectedClassId, selectedSemester, selectedSubjectId, updated);
-        showNotification(`📋 Đã dán thành công ${count} con điểm từ Excel vào bảng điểm!`, 'success');
+        showNotification(`📋 Đã dán thành công ${count} mục đánh giá từ Excel vào bảng điểm!`, 'success');
         return updated;
       });
     }
@@ -297,12 +357,12 @@ export const GradebookManager: React.FC = () => {
   // Dedicated Paste Modal handler for pasting whole columns
   const handleApplyPasteModal = () => {
     if (!pasteRawText.trim()) {
-      showNotification('Vui lòng dán dữ liệu điểm số từ Excel vào ô nhập liệu!', 'error');
+      showNotification('Vui lòng dán dữ liệu từ Excel vào ô nhập liệu!', 'error');
       return;
     }
     const { matrix } = GradebookService.parseClipboardScores(pasteRawText);
     if (matrix.length === 0) {
-      showNotification('Không tìm thấy dữ liệu điểm hợp lệ!', 'error');
+      showNotification('Không tìm thấy dữ liệu hợp lệ!', 'error');
       return;
     }
 
@@ -331,37 +391,53 @@ export const GradebookManager: React.FC = () => {
           for (let c = 0; c < rowData.length; c++) {
             if (c >= scoreCols.length) break;
             const targetCol = scoreCols[c];
-            const raw = rowData[c]?.trim().replace(',', '.');
+            const raw = rowData[c]?.trim() || '';
             if (raw === '') {
               record[targetCol] = null;
+            } else if (!currentSubject.isScored) {
+              const q = GradebookService.parseQualitativeGrade(raw);
+              if (q) {
+                record[targetCol] = q;
+                count++;
+              }
             } else {
-              const num = parseFloat(raw);
+              const num = parseFloat(raw.replace(',', '.'));
               if (!isNaN(num) && num >= 0 && num <= 10) {
                 record[targetCol] = Math.round(num * 10) / 10;
                 count++;
               }
             }
           }
-          record.avgScore = GradebookService.calculateTBMHK(record, currentSubject.isScored);
+          record.avgScore = currentSubject.isScored
+            ? GradebookService.calculateTBMHK(record, true)
+            : GradebookService.calculateRemarkResultHK(record);
         } else {
-          const raw = rowData[0]?.trim().replace(',', '.');
+          const raw = rowData[0]?.trim() || '';
           if (raw === '') {
             record[pasteTargetCol] = null;
+          } else if (!currentSubject.isScored) {
+            const q = GradebookService.parseQualitativeGrade(raw);
+            if (q) {
+              record[pasteTargetCol] = q;
+              count++;
+            }
           } else {
-            const num = parseFloat(raw);
+            const num = parseFloat(raw.replace(',', '.'));
             if (!isNaN(num) && num >= 0 && num <= 10) {
               record[pasteTargetCol] = Math.round(num * 10) / 10;
               count++;
             }
           }
-          record.avgScore = GradebookService.calculateTBMHK(record, currentSubject.isScored);
+          record.avgScore = currentSubject.isScored
+            ? GradebookService.calculateTBMHK(record, true)
+            : GradebookService.calculateRemarkResultHK(record);
         }
 
         updated[targetRowIdx] = record;
       }
 
       GradebookService.saveSubjectScores(selectedClassId, selectedSemester, selectedSubjectId, updated);
-      showNotification(`📋 Đã nạp thành công ${count} con điểm vào cột ${pasteTargetCol.toUpperCase()}!`, 'success');
+      showNotification(`📋 Đã nạp thành công ${count} mục vào cột ${pasteTargetCol.toUpperCase()}!`, 'success');
       setIsPasteModalOpen(false);
       setPasteRawText('');
       return updated;
@@ -435,11 +511,15 @@ export const GradebookManager: React.FC = () => {
 
   // Apply Quick Remarks
   const handleApplyRemarks = (type: 'classification' | 'range') => {
-    const updated = GradebookService.applyQuickRemarks(scores, type, true);
+    const updated = GradebookService.applyQuickRemarks(scores, type, true, currentSubject.isScored);
     setScores(updated);
     GradebookService.saveSubjectScores(selectedClassId, selectedSemester, selectedSubjectId, updated);
     setIsQuickRemarkModalOpen(false);
-    showNotification(`Đã tự động cập nhật nhận xét theo ${type === 'classification' ? 'xếp loại' : 'khoảng điểm'} cho cả lớp!`);
+    showNotification(
+      currentSubject.isScored
+        ? `Đã tự động cập nhật nhận xét theo ${type === 'classification' ? 'xếp loại' : 'khoảng điểm'} cho cả lớp!`
+        : 'Đã tự động cập nhật nhận xét môn đánh giá Đạt / Chưa đạt cho cả lớp!'
+    );
   };
 
   // Send Parent Message
@@ -474,9 +554,21 @@ export const GradebookManager: React.FC = () => {
 
   // Overall Statistics
   const stats = useMemo(() => {
-    const withScores = scores.filter((s) => s.tx1 !== null || s.tx2 !== null || s.tx3 !== null || s.gk !== null || s.ck !== null);
+    const withScores = scores.filter(
+      (s) =>
+        s.tx1 !== null ||
+        s.tx2 !== null ||
+        s.tx3 !== null ||
+        s.tx4 !== null ||
+        s.tx5 !== null ||
+        s.gk !== null ||
+        s.ck !== null ||
+        s.avgScore !== null
+    );
     const avgScoresList = scores
-      .map((s) => s.avgScore ?? GradebookService.calculatePreviewTBM(s))
+      .map((s) =>
+        typeof s.avgScore === 'number' ? s.avgScore : GradebookService.calculatePreviewTBM(s)
+      )
       .filter((s): s is number => typeof s === 'number');
 
     const overallAvg =
@@ -489,6 +581,16 @@ export const GradebookManager: React.FC = () => {
     const passCount = avgScoresList.filter((s) => s >= 5.0 && s < 6.5).length;
     const failCount = avgScoresList.filter((s) => s < 5.0).length;
 
+    const qualResults = scores.map(
+      (s) =>
+        GradebookService.parseQualitativeGrade(s.avgScore) ??
+        GradebookService.parseQualitativeGrade(s.avgYear) ??
+        GradebookService.calculatePreviewRemarkResultHK(s)
+    );
+    const qualPassCount = qualResults.filter((r) => r === 'Đ').length;
+    const qualFailCount = qualResults.filter((r) => r === 'CĐ').length;
+    const qualPendingCount = qualResults.filter((r) => r === null).length;
+
     return {
       total: scores.length,
       entered: withScores.length,
@@ -497,6 +599,9 @@ export const GradebookManager: React.FC = () => {
       fairCount,
       passCount,
       failCount,
+      qualPassCount,
+      qualFailCount,
+      qualPendingCount,
     };
   }, [scores]);
 
@@ -600,7 +705,8 @@ export const GradebookManager: React.FC = () => {
               >
                 {GRADEBOOK_SUBJECTS.map((sub) => (
                   <option key={sub.id} value={sub.id}>
-                    {sub.name} {sub.id === 'toan' ? '(GV: Thầy Triết)' : ''}
+                    {sub.name}
+                    {!sub.isScored ? ' (Nhận xét Đ/CĐ)' : sub.id === 'toan' ? ' (GV: Thầy Triết)' : ''}
                   </option>
                 ))}
               </select>
@@ -692,10 +798,10 @@ export const GradebookManager: React.FC = () => {
               type="button"
               onClick={() => setIsImageImportOpen(true)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-xs cursor-pointer active:scale-95 transition-all"
-              title="Dán hoặc chọn ảnh phiếu điểm / sổ điểm từ VNEDU để tự động cập nhật"
+              title="Tải file PDF phiếu điểm VNEDU hoặc dán ảnh chụp sổ điểm để tự động cập nhật"
             >
               <Camera className="w-3.5 h-3.5" />
-              <span>Dán ảnh VNEDU</span>
+              <span>Ảnh / PDF VNEDU</span>
             </button>
 
             <button
@@ -942,11 +1048,11 @@ export const GradebookManager: React.FC = () => {
                     <th className="py-2 px-2 text-center border-r border-slate-300 w-12 bg-blue-50/80 text-blue-900 font-bold" title="Tin học">Tin</th>
                     <th className="py-2 px-2 text-center border-r border-slate-300 w-12 bg-blue-50/80 text-blue-900 font-bold" title="Công nghệ">CN</th>
                     <th className="py-2 px-2 text-center border-r border-slate-300 w-12 bg-blue-50/80 text-blue-900 font-bold" title="Giáo dục quốc phòng và an ninh">GDQP</th>
-                    <th className="py-2 px-2 text-center border-r border-slate-300 w-12 bg-blue-50/80 text-blue-900 font-bold" title="Giáo dục địa phương">GDĐP</th>
 
-                    {/* Evaluated subjects */}
+                    {/* Evaluated subjects (Đạt / Chưa đạt theo TT22) */}
                     <th className="py-2 px-2 text-center border-r border-slate-300 w-12 bg-amber-50 text-amber-950 font-bold" title="Giáo dục thể chất (Đạt / Chưa đạt)">GDTC</th>
                     <th className="py-2 px-2 text-center border-r border-slate-300 w-14 bg-amber-50 text-amber-950 font-bold" title="Hoạt động trải nghiệm, hướng nghiệp (Đạt / Chưa đạt)">HĐTN</th>
+                    <th className="py-2 px-2 text-center border-r border-slate-300 w-14 bg-amber-50 text-amber-950 font-bold" title="Giáo dục địa phương (Đạt / Chưa đạt)">GDĐP</th>
 
                     {/* Overall metrics */}
                     <th className="py-2.5 px-2 text-center border-r border-slate-300 w-16 bg-emerald-100 text-emerald-950 font-black" title="Điểm trung bình các môn">
@@ -994,15 +1100,25 @@ export const GradebookManager: React.FC = () => {
                         <td className="py-1.5 px-1.5 text-center border-r border-slate-200 font-semibold text-slate-800">{row.subjectAverages['tin'] ?? '-'}</td>
                         <td className="py-1.5 px-1.5 text-center border-r border-slate-200 font-semibold text-slate-800">{row.subjectAverages['cn'] ?? '-'}</td>
                         <td className="py-1.5 px-1.5 text-center border-r border-slate-200 font-semibold text-slate-800">{row.subjectAverages['gdqp'] ?? '-'}</td>
-                        <td className="py-1.5 px-1.5 text-center border-r border-slate-200 font-semibold text-slate-800">{row.subjectAverages['gddp'] ?? '-'}</td>
 
-                        {/* 2 Evaluated subjects */}
-                        <td className="py-1.5 px-1.5 text-center border-r border-slate-200 font-bold text-slate-700 bg-amber-50/30">
-                          {row.subjectRemarks['gdtc'] ?? 'Đ'}
-                        </td>
-                        <td className="py-1.5 px-1.5 text-center border-r border-slate-200 font-bold text-slate-700 bg-amber-50/30">
-                          {row.subjectRemarks['hdtn'] ?? 'Đ'}
-                        </td>
+                        {/* 3 Evaluated subjects (GDTC, HĐTN, GDĐP) */}
+                        {(['gdtc', 'hdtn', 'gddp'] as const).map((subId) => {
+                          const rem = row.subjectRemarks[subId];
+                          return (
+                            <td
+                              key={subId}
+                              className="py-1.5 px-1.5 text-center border-r border-slate-200 font-bold bg-amber-50/30 whitespace-nowrap"
+                            >
+                              {rem === 'Đạt' ? (
+                                <span className="text-emerald-700">Đạt</span>
+                              ) : rem === 'Chưa đạt' ? (
+                                <span className="text-rose-700">CĐ</span>
+                              ) : (
+                                <span className="text-slate-300 font-normal">-</span>
+                              )}
+                            </td>
+                          );
+                        })}
 
                         {/* ĐTB */}
                         <td className="py-1.5 px-2 text-center border-r border-slate-200 font-black text-emerald-900 bg-emerald-50/60">
@@ -1118,13 +1234,21 @@ export const GradebookManager: React.FC = () => {
                 </div>
 
                 <div className="text-emerald-800 font-bold text-xs bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200">
-                  Công thức TT22: <span>ĐTBmcn = (ĐTBmhk1 + 2 × ĐTBmhk2) / 3</span>
+                  {currentSubject.isScored ? (
+                    <>Công thức TT22: <span>ĐTBmcn = (ĐTBmhk1 + 2 × ĐTBmhk2) / 3</span></>
+                  ) : (
+                    <>Quy định TT22: <span>Đánh giá bằng nhận xét (Đạt / Chưa đạt) — Cả năm theo KQ HK2</span></>
+                  )}
                 </div>
               </div>
 
               <div className="text-blue-700 text-xs font-semibold leading-relaxed flex items-center gap-1.5">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                <span>Bạn có thể chỉnh sửa trực tiếp ĐTB HK1, HK2 hoặc copy &amp; paste (Ctrl+V) nguyên cột từ Excel để tính tự động Điểm Cả Năm!</span>
+                <span>
+                  {currentSubject.isScored
+                    ? 'Bạn có thể chỉnh sửa trực tiếp ĐTB HK1, HK2 hoặc copy & paste (Ctrl+V) nguyên cột từ Excel để tính tự động Điểm Cả Năm!'
+                    : 'Môn đánh giá bằng nhận xét: Chọn Đạt (Đ) hoặc Chưa đạt (CĐ) cho HK1, HK2 — hệ thống tự động tổng hợp kết quả Cả năm!'}
+                </span>
               </div>
             </div>
 
@@ -1144,7 +1268,11 @@ export const GradebookManager: React.FC = () => {
               <div className="text-xs text-slate-500 font-medium hidden sm:flex items-center gap-2">
                 <span>Sĩ số: <strong className="text-slate-800 font-bold">{filteredScores.length}</strong> học sinh</span>
                 <span>•</span>
-                <span className="text-blue-700">Hỗ trợ dán cột điểm (Ctrl+V) từ Excel vào cột ĐTB HK1 hoặc HK2</span>
+                <span className="text-blue-700">
+                  {currentSubject.isScored
+                    ? 'Hỗ trợ dán cột điểm (Ctrl+V) từ Excel vào cột ĐTB HK1 hoặc HK2'
+                    : 'Đánh giá Đạt (Đ) / Chưa đạt (CĐ) — không tính điểm số'}
+                </span>
               </div>
             </div>
 
@@ -1165,19 +1293,19 @@ export const GradebookManager: React.FC = () => {
                     <th className="py-2.5 px-2.5 text-center border-r border-slate-300 w-24 bg-slate-200/80">
                       Ngày sinh
                     </th>
-                    <th className="py-2.5 px-3 text-center border-r border-slate-300 w-28 bg-blue-100/70 text-blue-900 font-black" title="Điểm trung bình môn Học kỳ 1">
-                      ĐTB HK1
+                    <th className="py-2.5 px-3 text-center border-r border-slate-300 w-28 bg-blue-100/70 text-blue-900 font-black">
+                      {currentSubject.isScored ? 'ĐTB HK1' : 'KQ HK1 (Đ/CĐ)'}
                     </th>
-                    <th className="py-2.5 px-3 text-center border-r border-slate-300 w-28 bg-blue-100/70 text-blue-900 font-black" title="Điểm trung bình môn Học kỳ 2">
-                      ĐTB HK2
+                    <th className="py-2.5 px-3 text-center border-r border-slate-300 w-28 bg-blue-100/70 text-blue-900 font-black">
+                      {currentSubject.isScored ? 'ĐTB HK2' : 'KQ HK2 (Đ/CĐ)'}
                     </th>
-                    <th className="py-2.5 px-3 text-center border-r border-slate-300 w-32 bg-emerald-100 text-emerald-950 font-black" title="Điểm trung bình môn Cả Năm = (HK1 + 2*HK2) / 3">
-                      ĐTB Cả Năm (ĐTBmcn)
+                    <th className="py-2.5 px-3 text-center border-r border-slate-300 w-32 bg-emerald-100 text-emerald-950 font-black">
+                      {currentSubject.isScored ? 'ĐTB Cả Năm (ĐTBmcn)' : 'KQ Cả Năm'}
                     </th>
                     <th className="py-2.5 px-3 border-r border-slate-300 min-w-[240px] bg-slate-200/80">
                       Nhận xét cả năm
                     </th>
-                    <th className="py-2.5 px-2 text-center w-14 bg-slate-200/80" title="Gửi kết quả điểm số cho Phụ Huynh">
+                    <th className="py-2.5 px-2 text-center w-14 bg-slate-200/80" title="Gửi kết quả cho Phụ Huynh">
                       Liên lạc
                     </th>
                   </tr>
@@ -1187,6 +1315,9 @@ export const GradebookManager: React.FC = () => {
                   {filteredScores.map((row, idx) => {
                     const st = students.find((s) => s.id === row.studentId || s.studentCode === row.studentCode);
                     const isLocked = isLockedAll || row.isLocked;
+                    const yearQual = !currentSubject.isScored
+                      ? GradebookService.parseQualitativeGrade(row.avgYear ?? row.avgScore)
+                      : null;
 
                     return (
                       <tr key={row.studentId} className="hover:bg-blue-50/40 transition-colors group">
@@ -1203,69 +1334,85 @@ export const GradebookManager: React.FC = () => {
                           {GradebookService.formatDateVN(row.dob)}
                         </td>
 
-                        {/* ĐTB HK1 Input with onPaste */}
+                        {/* HK1 Input/Select */}
                         <td className="p-0 border-r border-slate-200 relative bg-blue-50/20">
-                          <input
-                            type="text"
-                            disabled={isLocked}
-                            value={row.avgHK1 !== null && row.avgHK1 !== undefined ? row.avgHK1 : ''}
-                            onChange={(e) => {
-                              const val = e.target.value.trim().replace(',', '.');
-                              setScores((prev) => {
-                                const next = [...prev];
-                                const rec = { ...next[idx] };
-                                if (val === '') {
-                                  rec.avgHK1 = null;
-                                } else {
-                                  const num = parseFloat(val);
-                                  if (!isNaN(num) && num >= 0 && num <= 10) rec.avgHK1 = Math.round(num * 10) / 10;
-                                }
-                                rec.avgYear = GradebookService.calculateYearTBM(rec.avgHK1 ?? null, rec.avgHK2 ?? null);
-                                rec.avgScore = rec.avgYear;
-                                next[idx] = rec;
-                                GradebookService.saveSubjectScores(selectedClassId, 'year', selectedSubjectId, next);
-                                return next;
-                              });
-                            }}
-                            onPaste={(e) => handlePasteCell(e, idx, 'avgHK1')}
-                            placeholder="Nhập hoặc dán..."
-                            className="w-full h-8 px-2 text-center font-bold text-blue-900 bg-transparent outline-none focus:bg-amber-50 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100"
-                          />
+                          {!currentSubject.isScored ? (
+                            <select
+                              disabled={isLocked}
+                              value={GradebookService.parseQualitativeGrade(row.avgHK1) ?? ''}
+                              onChange={(e) => handleScoreChange(row.studentId, 'avgHK1', e.target.value)}
+                              className={`w-full h-8 px-2 text-center font-extrabold bg-transparent outline-none cursor-pointer disabled:bg-slate-100 ${
+                                row.avgHK1 === 'Đ'
+                                  ? 'text-emerald-700'
+                                  : row.avgHK1 === 'CĐ'
+                                  ? 'text-rose-700'
+                                  : 'text-slate-400'
+                              }`}
+                            >
+                              <option value="">-</option>
+                              <option value="Đ">Đạt</option>
+                              <option value="CĐ">Chưa đạt</option>
+                            </select>
+                          ) : (
+                            <input
+                              type="text"
+                              disabled={isLocked}
+                              value={row.avgHK1 !== null && row.avgHK1 !== undefined ? row.avgHK1 : ''}
+                              onChange={(e) => handleScoreChange(row.studentId, 'avgHK1', e.target.value)}
+                              onPaste={(e) => handlePasteCell(e, idx, 'avgHK1')}
+                              placeholder="Nhập hoặc dán..."
+                              className="w-full h-8 px-2 text-center font-bold text-blue-900 bg-transparent outline-none focus:bg-amber-50 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100"
+                            />
+                          )}
                         </td>
 
-                        {/* ĐTB HK2 Input with onPaste */}
+                        {/* HK2 Input/Select */}
                         <td className="p-0 border-r border-slate-200 relative bg-blue-50/20">
-                          <input
-                            type="text"
-                            disabled={isLocked}
-                            value={row.avgHK2 !== null && row.avgHK2 !== undefined ? row.avgHK2 : ''}
-                            onChange={(e) => {
-                              const val = e.target.value.trim().replace(',', '.');
-                              setScores((prev) => {
-                                const next = [...prev];
-                                const rec = { ...next[idx] };
-                                if (val === '') {
-                                  rec.avgHK2 = null;
-                                } else {
-                                  const num = parseFloat(val);
-                                  if (!isNaN(num) && num >= 0 && num <= 10) rec.avgHK2 = Math.round(num * 10) / 10;
-                                }
-                                rec.avgYear = GradebookService.calculateYearTBM(rec.avgHK1 ?? null, rec.avgHK2 ?? null);
-                                rec.avgScore = rec.avgYear;
-                                next[idx] = rec;
-                                GradebookService.saveSubjectScores(selectedClassId, 'year', selectedSubjectId, next);
-                                return next;
-                              });
-                            }}
-                            onPaste={(e) => handlePasteCell(e, idx, 'avgHK2')}
-                            placeholder="Nhập hoặc dán..."
-                            className="w-full h-8 px-2 text-center font-bold text-blue-900 bg-transparent outline-none focus:bg-amber-50 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100"
-                          />
+                          {!currentSubject.isScored ? (
+                            <select
+                              disabled={isLocked}
+                              value={GradebookService.parseQualitativeGrade(row.avgHK2) ?? ''}
+                              onChange={(e) => handleScoreChange(row.studentId, 'avgHK2', e.target.value)}
+                              className={`w-full h-8 px-2 text-center font-extrabold bg-transparent outline-none cursor-pointer disabled:bg-slate-100 ${
+                                row.avgHK2 === 'Đ'
+                                  ? 'text-emerald-700'
+                                  : row.avgHK2 === 'CĐ'
+                                  ? 'text-rose-700'
+                                  : 'text-slate-400'
+                              }`}
+                            >
+                              <option value="">-</option>
+                              <option value="Đ">Đạt</option>
+                              <option value="CĐ">Chưa đạt</option>
+                            </select>
+                          ) : (
+                            <input
+                              type="text"
+                              disabled={isLocked}
+                              value={row.avgHK2 !== null && row.avgHK2 !== undefined ? row.avgHK2 : ''}
+                              onChange={(e) => handleScoreChange(row.studentId, 'avgHK2', e.target.value)}
+                              onPaste={(e) => handlePasteCell(e, idx, 'avgHK2')}
+                              placeholder="Nhập hoặc dán..."
+                              className="w-full h-8 px-2 text-center font-bold text-blue-900 bg-transparent outline-none focus:bg-amber-50 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100"
+                            />
+                          )}
                         </td>
 
-                        {/* ĐTB Cả Năm */}
+                        {/* ĐTB / KQ Cả Năm */}
                         <td className="py-1.5 px-3 text-center border-r border-slate-200 font-black text-emerald-900 bg-emerald-50/60">
-                          {row.avgYear !== null && row.avgYear !== undefined ? (
+                          {!currentSubject.isScored ? (
+                            yearQual === 'Đ' ? (
+                              <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-extrabold">
+                                Đạt
+                              </span>
+                            ) : yearQual === 'CĐ' ? (
+                              <span className="px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-800 text-xs font-extrabold">
+                                Chưa đạt
+                              </span>
+                            ) : (
+                              <span className="text-slate-300 font-normal">-</span>
+                            )
+                          ) : row.avgYear !== null && row.avgYear !== undefined ? (
                             <span className="text-sm font-black text-emerald-800">{row.avgYear}</span>
                           ) : (
                             <span className="text-slate-300 font-normal">-</span>
@@ -1292,7 +1439,9 @@ export const GradebookManager: React.FC = () => {
                               if (!st) return;
                               setContactStudent({ student: st, score: row });
                               setContactMessage(
-                                `Kính gửi Phụ huynh em ${row.fullName}, GVCN ${classInfo.homeroomTeacher || 'Võ Văn Triết'} xin gửi kết quả môn ${currentSubject.name} CẢ NĂM: ĐTB HK1: ${row.avgHK1 ?? 'Chưa có'} • ĐTB HK2: ${row.avgHK2 ?? 'Chưa có'} • ĐTB CẢ NĂM: ${row.avgYear ?? 'Đang cập nhật'}. Nhận xét: "${row.comment || 'Hoàn thành chương trình môn học'}".`
+                                currentSubject.isScored
+                                  ? `Kính gửi Phụ huynh em ${row.fullName}, GVCN ${classInfo.homeroomTeacher || 'Võ Văn Triết'} xin gửi kết quả môn ${currentSubject.name} CẢ NĂM: ĐTB HK1: ${row.avgHK1 ?? 'Chưa có'} • ĐTB HK2: ${row.avgHK2 ?? 'Chưa có'} • ĐTB CẢ NĂM: ${row.avgYear ?? 'Đang cập nhật'}. Nhận xét: "${row.comment || 'Hoàn thành chương trình môn học'}".`
+                                  : `Kính gửi Phụ huynh em ${row.fullName}, GVCN ${classInfo.homeroomTeacher || 'Võ Văn Triết'} xin gửi kết quả đánh giá môn ${currentSubject.name} CẢ NĂM: HK1: ${GradebookService.formatQualitativeLabel(row.avgHK1) || 'Chưa có'} • HK2: ${GradebookService.formatQualitativeLabel(row.avgHK2) || 'Chưa có'} • CẢ NĂM: ${GradebookService.formatQualitativeLabel(row.avgYear) || 'Đang cập nhật'}. Nhận xét: "${row.comment || 'Hoàn thành yêu cầu môn học'}".`
                               );
                             }}
                             className={`p-1 rounded-md transition-all cursor-pointer ${
@@ -1318,15 +1467,26 @@ export const GradebookManager: React.FC = () => {
                 <span className="font-bold text-slate-700">Tổng kết môn Cả Năm:</span>
                 <span>Sĩ số: <strong className="text-slate-900">{stats.total}</strong> học sinh</span>
                 <span>•</span>
-                <span>Đã có điểm cả năm: <strong className="text-blue-700">{filteredScores.filter(s => s.avgYear !== null).length}</strong> / {stats.total}</span>
+                <span>
+                  {currentSubject.isScored ? 'Đã có điểm cả năm:' : 'Đã đánh giá cả năm:'}{' '}
+                  <strong className="text-blue-700">{filteredScores.filter((s) => s.avgYear !== null && s.avgYear !== undefined).length}</strong> / {stats.total}
+                </span>
               </div>
 
-              <div className="flex items-center gap-3 font-semibold text-[11px]">
-                <span className="text-emerald-700">Giỏi (≥8.0): {filteredScores.filter(s => (s.avgYear ?? 0) >= 8.0).length}</span>
-                <span className="text-blue-700">Khá (6.5-7.9): {filteredScores.filter(s => (s.avgYear ?? 0) >= 6.5 && (s.avgYear ?? 0) < 8.0).length}</span>
-                <span className="text-amber-700">Đạt (5.0-6.4): {filteredScores.filter(s => (s.avgYear ?? 0) >= 5.0 && (s.avgYear ?? 0) < 6.5).length}</span>
-                <span className="text-rose-700">Chưa đạt (&lt;5.0): {filteredScores.filter(s => s.avgYear !== null && (s.avgYear ?? 0) < 5.0).length}</span>
-              </div>
+              {currentSubject.isScored ? (
+                <div className="flex items-center gap-3 font-semibold text-[11px]">
+                  <span className="text-emerald-700">Giỏi (≥8.0): {filteredScores.filter((s) => typeof s.avgYear === 'number' && s.avgYear >= 8.0).length}</span>
+                  <span className="text-blue-700">Khá (6.5-7.9): {filteredScores.filter((s) => typeof s.avgYear === 'number' && s.avgYear >= 6.5 && s.avgYear < 8.0).length}</span>
+                  <span className="text-amber-700">Đạt (5.0-6.4): {filteredScores.filter((s) => typeof s.avgYear === 'number' && s.avgYear >= 5.0 && s.avgYear < 6.5).length}</span>
+                  <span className="text-rose-700">Chưa đạt (&lt;5.0): {filteredScores.filter((s) => typeof s.avgYear === 'number' && s.avgYear < 5.0).length}</span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-3 font-semibold text-[11px]">
+                  <span className="text-emerald-700">Đạt (Đ): {filteredScores.filter((s) => GradebookService.parseQualitativeGrade(s.avgYear) === 'Đ').length}</span>
+                  <span className="text-rose-700">Chưa đạt (CĐ): {filteredScores.filter((s) => GradebookService.parseQualitativeGrade(s.avgYear) === 'CĐ').length}</span>
+                  <span className="text-slate-500">Chưa ĐG: {filteredScores.filter((s) => !GradebookService.parseQualitativeGrade(s.avgYear)).length}</span>
+                </div>
+              )}
             </div>
           </div>
         ) : (
@@ -1362,14 +1522,22 @@ export const GradebookManager: React.FC = () => {
                 </div>
               </div>
 
-              {/* Red note matching screenshot */}
-              <div className="text-rose-600 text-xs font-semibold leading-relaxed">
-                (Ghi chú: Sau khi có điểm thi học kỳ hệ thống mới tính Điểm TBMhk của môn học. Giáo viên giảng dạy chỉ có thể sửa các con điểm chưa bị khóa)
-              </div>
+              {/* Note matching TT22 */}
+              {currentSubject.isScored ? (
+                <div className="text-rose-600 text-xs font-semibold leading-relaxed">
+                  (Ghi chú: Sau khi có điểm thi học kỳ hệ thống mới tính Điểm TBMhk của môn học. Giáo viên giảng dạy chỉ có thể sửa các con điểm chưa bị khóa)
+                </div>
+              ) : (
+                <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold leading-relaxed flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Môn đánh giá bằng nhận xét (Thông tư 22): Các cột <strong>ĐĐGtx</strong>, <strong>ĐĐGgk</strong>, <strong>ĐĐGck</strong> chọn <strong>Đạt (Đ)</strong> hoặc <strong>Chưa đạt (CĐ)</strong> — không tính điểm số. Sau khi có ĐĐGck, hệ thống tự tổng hợp kết quả <strong>Đạt / Chưa đạt</strong>.
+                  </span>
+                </div>
+              )}
             </div>
 
-            {/* Quick Search Student in Table */}
-            <div className="flex items-center justify-between gap-3 pt-1">
+            {/* Quick Search & Bulk Fill Bar for Qualitative Subjects */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="relative w-full sm:w-64">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
                 <input
@@ -1381,11 +1549,47 @@ export const GradebookManager: React.FC = () => {
                 />
               </div>
 
-              <div className="text-xs text-slate-500 font-medium hidden sm:flex items-center gap-2">
-                <span>Sĩ số: <strong className="text-slate-800 font-bold">{filteredScores.length}</strong> học sinh</span>
-                <span>•</span>
-                <span className="text-blue-700 font-bold">💡 Bạn có thể bấm vào bất kỳ ô nào rồi nhấn Ctrl+V để dán cả cột điểm từ Excel!</span>
-              </div>
+              {!currentSubject.isScored ? (
+                <div className="flex flex-wrap items-center gap-1.5 bg-emerald-50/80 border border-emerald-200 px-2.5 py-1.5 rounded-xl text-xs">
+                  <span className="font-bold text-emerald-900">Đánh giá nhanh cả lớp:</span>
+                  <select
+                    value={bulkQualCol}
+                    onChange={(e) => setBulkQualCol(e.target.value as any)}
+                    disabled={isLockedAll}
+                    className="px-2 py-1 rounded-lg bg-white border border-emerald-300 font-bold text-slate-800 outline-none"
+                  >
+                    <option value="tx1">TX1</option>
+                    <option value="tx2">TX2</option>
+                    <option value="tx3">TX3</option>
+                    <option value="tx4">TX4</option>
+                    <option value="tx5">TX5</option>
+                    <option value="gk">ĐĐGgk</option>
+                    <option value="ck">ĐĐGck</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={isLockedAll}
+                    onClick={() => handleBulkFillQualitative(bulkQualCol, 'Đ')}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold cursor-pointer active:scale-95 transition-all"
+                  >
+                    Đạt cả lớp (Đ)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isLockedAll}
+                    onClick={() => handleBulkFillQualitative(bulkQualCol, null)}
+                    className="px-2 py-1 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-50 border border-slate-300 text-slate-700 font-semibold cursor-pointer"
+                  >
+                    Xóa cột
+                  </button>
+                </div>
+              ) : (
+                <div className="text-xs text-slate-500 font-medium hidden sm:flex items-center gap-2">
+                  <span>Sĩ số: <strong className="text-slate-800 font-bold">{filteredScores.length}</strong> học sinh</span>
+                  <span>•</span>
+                  <span className="text-blue-700 font-bold">💡 Bạn có thể bấm vào bất kỳ ô nào rồi nhấn Ctrl+V để dán cả cột điểm từ Excel!</span>
+                </div>
+              )}
             </div>
 
             {/* The Main Gradebook Data Table */}
@@ -1408,22 +1612,36 @@ export const GradebookManager: React.FC = () => {
 
                     {/* ĐĐGtx spanning 5 sub-columns */}
                     <th colSpan={5} className="py-1.5 px-2 text-center border-r border-slate-300 bg-blue-100/70 text-blue-900 font-black">
-                      ĐĐGtx (Đánh giá thường xuyên)
+                      {currentSubject.isScored
+                        ? 'ĐĐGtx (Đánh giá thường xuyên)'
+                        : 'ĐĐGtx (Đánh giá thường xuyên — Đ / CĐ)'}
                     </th>
 
                     {/* ĐĐGgk */}
-                    <th rowSpan={2} className="py-2 px-2 text-center border-r border-slate-300 w-16 bg-indigo-50 text-indigo-900 font-black" title="Đánh giá giữa kỳ (Hệ số 2)">
+                    <th
+                      rowSpan={2}
+                      className="py-2 px-2 text-center border-r border-slate-300 w-20 bg-indigo-50 text-indigo-900 font-black"
+                      title={currentSubject.isScored ? 'Đánh giá giữa kỳ (Hệ số 2)' : 'Đánh giá giữa kỳ (Đạt / Chưa đạt)'}
+                    >
                       ĐĐGgk
                     </th>
 
                     {/* ĐĐGck */}
-                    <th rowSpan={2} className="py-2 px-2 text-center border-r border-slate-300 w-16 bg-purple-50 text-purple-900 font-black" title="Đánh giá cuối kỳ (Hệ số 3)">
+                    <th
+                      rowSpan={2}
+                      className="py-2 px-2 text-center border-r border-slate-300 w-20 bg-purple-50 text-purple-900 font-black"
+                      title={currentSubject.isScored ? 'Đánh giá cuối kỳ (Hệ số 3)' : 'Đánh giá cuối kỳ (Đạt / Chưa đạt)'}
+                    >
                       ĐĐGck
                     </th>
 
-                    {/* ĐTBmhk */}
-                    <th rowSpan={2} className="py-2 px-2 text-center border-r border-slate-300 w-20 bg-emerald-100/70 text-emerald-950 font-black" title="Điểm trung bình môn học kỳ">
-                      ĐTBmhk
+                    {/* ĐTBmhk / KQ Đánh giá */}
+                    <th
+                      rowSpan={2}
+                      className="py-2 px-2 text-center border-r border-slate-300 w-24 bg-emerald-100/70 text-emerald-950 font-black"
+                      title={currentSubject.isScored ? 'Điểm trung bình môn học kỳ' : 'Kết quả đánh giá học kỳ (Đ: Đạt / CĐ: Chưa đạt)'}
+                    >
+                      {currentSubject.isScored ? 'ĐTBmhk' : 'ĐTBmhk (Đ/CĐ)'}
                     </th>
 
                     {/* Nhận xét */}
@@ -1432,18 +1650,18 @@ export const GradebookManager: React.FC = () => {
                     </th>
 
                     {/* Liên lạc */}
-                    <th rowSpan={2} className="py-2 px-2 text-center w-14 bg-slate-200/80" title="Gửi kết quả điểm số cho Phụ Huynh">
+                    <th rowSpan={2} className="py-2 px-2 text-center w-14 bg-slate-200/80" title="Gửi kết quả cho Phụ Huynh">
                       Liên lạc
                     </th>
                   </tr>
 
                   {/* Sub-header row for TX1 to TX5 */}
                   <tr className="bg-slate-100 text-slate-700 font-bold text-[11px] border-b border-slate-300">
-                    <th className="py-1.5 px-1.5 text-center border-r border-slate-300 w-12 bg-blue-50/70">TX1</th>
-                    <th className="py-1.5 px-1.5 text-center border-r border-slate-300 w-12 bg-blue-50/70">TX2</th>
-                    <th className="py-1.5 px-1.5 text-center border-r border-slate-300 w-12 bg-blue-50/70">TX3</th>
-                    <th className="py-1.5 px-1.5 text-center border-r border-slate-300 w-12 bg-blue-50/70">TX4</th>
-                    <th className="py-1.5 px-1.5 text-center border-r border-slate-300 w-12 bg-blue-50/70">TX5</th>
+                    <th className="py-1.5 px-1.5 text-center border-r border-slate-300 w-16 bg-blue-50/70">TX1</th>
+                    <th className="py-1.5 px-1.5 text-center border-r border-slate-300 w-16 bg-blue-50/70">TX2</th>
+                    <th className="py-1.5 px-1.5 text-center border-r border-slate-300 w-16 bg-blue-50/70">TX3</th>
+                    <th className="py-1.5 px-1.5 text-center border-r border-slate-300 w-16 bg-blue-50/70">TX4</th>
+                    <th className="py-1.5 px-1.5 text-center border-r border-slate-300 w-16 bg-blue-50/70">TX5</th>
                   </tr>
                 </thead>
 
@@ -1451,7 +1669,28 @@ export const GradebookManager: React.FC = () => {
                   {filteredScores.map((row, idx) => {
                     const st = students.find((s) => s.id === row.studentId || s.studentCode === row.studentCode);
                     const isLocked = isLockedAll || row.isLocked;
-                    const previewAvg = GradebookService.calculatePreviewTBM(row);
+                    const previewAvg = currentSubject.isScored ? GradebookService.calculatePreviewTBM(row) : null;
+                    const qualFinal = !currentSubject.isScored
+                      ? GradebookService.parseQualitativeGrade(row.avgScore)
+                      : null;
+                    const qualPreview = !currentSubject.isScored
+                      ? GradebookService.calculatePreviewRemarkResultHK(row)
+                      : null;
+
+                    const evalCols: Array<{
+                      key: 'tx1' | 'tx2' | 'tx3' | 'tx4' | 'tx5' | 'gk' | 'ck';
+                      tdBg: string;
+                      inputText: string;
+                      dotColor: string;
+                    }> = [
+                      { key: 'tx1', tdBg: '', inputText: 'font-bold text-slate-800', dotColor: 'border-emerald-500' },
+                      { key: 'tx2', tdBg: 'bg-blue-50/20', inputText: 'font-bold text-slate-800', dotColor: 'border-emerald-500' },
+                      { key: 'tx3', tdBg: '', inputText: 'font-bold text-slate-800', dotColor: 'border-emerald-500' },
+                      { key: 'tx4', tdBg: '', inputText: 'font-bold text-slate-800', dotColor: 'border-emerald-500' },
+                      { key: 'tx5', tdBg: '', inputText: 'font-bold text-slate-800', dotColor: 'border-emerald-500' },
+                      { key: 'gk', tdBg: 'bg-indigo-50/20', inputText: 'font-black text-indigo-900', dotColor: 'border-indigo-500' },
+                      { key: 'ck', tdBg: 'bg-purple-50/20', inputText: 'font-black text-purple-900', dotColor: 'border-purple-500' },
+                    ];
 
                     return (
                       <tr
@@ -1478,135 +1717,86 @@ export const GradebookManager: React.FC = () => {
                           {GradebookService.formatDateVN(row.dob)}
                         </td>
 
-                        {/* TX1 with onPaste */}
-                        <td className="p-0 border-r border-slate-200 relative">
-                          <input
-                            ref={(el) => { inputRefs.current[`${row.studentId}_tx1`] = el; }}
-                            type="text"
-                            disabled={isLocked}
-                            value={row.tx1 !== null && row.tx1 !== undefined ? row.tx1 : ''}
-                            onChange={(e) => handleScoreChange(row.studentId, 'tx1', e.target.value)}
-                            onKeyDown={(e) => handleKeyDown(e, idx, 'tx1')}
-                            onPaste={(e) => handlePasteCell(e, idx, 'tx1')}
-                            placeholder=""
-                            className="w-full h-8 px-1 text-center font-bold text-slate-800 bg-transparent outline-none focus:bg-amber-50 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
-                          />
-                          {row.tx1 !== null && row.tx1 !== undefined && (
-                            <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 border-t-2 border-r-2 border-emerald-500 pointer-events-none" />
-                          )}
-                        </td>
+                        {/* TX1..TX5, ĐĐGgk, ĐĐGck */}
+                        {evalCols.map(({ key, tdBg, inputText, dotColor }) => {
+                          const cellVal = row[key];
+                          if (!currentSubject.isScored) {
+                            const qVal = GradebookService.parseQualitativeGrade(cellVal);
+                            return (
+                              <td key={key} className={`p-0 border-r border-slate-200 relative ${tdBg}`}>
+                                <select
+                                  disabled={isLocked}
+                                  value={qVal ?? ''}
+                                  onChange={(e) => handleScoreChange(row.studentId, key, e.target.value)}
+                                  className={`w-full h-8 px-1 text-center text-xs font-extrabold bg-transparent outline-none cursor-pointer focus:bg-amber-50 disabled:bg-slate-100 disabled:text-slate-400 ${
+                                    qVal === 'Đ'
+                                      ? 'text-emerald-700'
+                                      : qVal === 'CĐ'
+                                      ? 'text-rose-700'
+                                      : 'text-slate-400'
+                                  }`}
+                                >
+                                  <option value="">-</option>
+                                  <option value="Đ">Đạt</option>
+                                  <option value="CĐ">CĐ</option>
+                                </select>
+                                {qVal && (
+                                  <span
+                                    className={`absolute top-0.5 right-0.5 w-1.5 h-1.5 border-t-2 border-r-2 pointer-events-none ${
+                                      qVal === 'CĐ' ? 'border-rose-500' : dotColor
+                                    }`}
+                                  />
+                                )}
+                              </td>
+                            );
+                          }
 
-                        {/* TX2 with onPaste */}
-                        <td className="p-0 border-r border-slate-200 relative bg-blue-50/20">
-                          <input
-                            ref={(el) => { inputRefs.current[`${row.studentId}_tx2`] = el; }}
-                            type="text"
-                            disabled={isLocked}
-                            value={row.tx2 !== null && row.tx2 !== undefined ? row.tx2 : ''}
-                            onChange={(e) => handleScoreChange(row.studentId, 'tx2', e.target.value)}
-                            onKeyDown={(e) => handleKeyDown(e, idx, 'tx2')}
-                            onPaste={(e) => handlePasteCell(e, idx, 'tx2')}
-                            placeholder=""
-                            className="w-full h-8 px-1 text-center font-bold text-slate-800 bg-transparent outline-none focus:bg-amber-50 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
-                          />
-                          {row.tx2 !== null && row.tx2 !== undefined && (
-                            <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 border-t-2 border-r-2 border-emerald-500 pointer-events-none" />
-                          )}
-                        </td>
+                          return (
+                            <td key={key} className={`p-0 border-r border-slate-200 relative ${tdBg}`}>
+                              <input
+                                ref={(el) => {
+                                  inputRefs.current[`${row.studentId}_${key}`] = el;
+                                }}
+                                type="text"
+                                disabled={isLocked}
+                                value={cellVal !== null && cellVal !== undefined ? cellVal : ''}
+                                onChange={(e) => handleScoreChange(row.studentId, key, e.target.value)}
+                                onKeyDown={(e) => handleKeyDown(e, idx, key)}
+                                onPaste={(e) => handlePasteCell(e, idx, key)}
+                                placeholder=""
+                                className={`w-full h-8 px-1 text-center ${inputText} bg-transparent outline-none focus:bg-amber-50 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400`}
+                              />
+                              {cellVal !== null && cellVal !== undefined && (
+                                <span className={`absolute top-0.5 right-0.5 w-1.5 h-1.5 border-t-2 border-r-2 ${dotColor} pointer-events-none`} />
+                              )}
+                            </td>
+                          );
+                        })}
 
-                        {/* TX3 with onPaste */}
-                        <td className="p-0 border-r border-slate-200 relative">
-                          <input
-                            ref={(el) => { inputRefs.current[`${row.studentId}_tx3`] = el; }}
-                            type="text"
-                            disabled={isLocked}
-                            value={row.tx3 !== null && row.tx3 !== undefined ? row.tx3 : ''}
-                            onChange={(e) => handleScoreChange(row.studentId, 'tx3', e.target.value)}
-                            onKeyDown={(e) => handleKeyDown(e, idx, 'tx3')}
-                            onPaste={(e) => handlePasteCell(e, idx, 'tx3')}
-                            placeholder=""
-                            className="w-full h-8 px-1 text-center font-bold text-slate-800 bg-transparent outline-none focus:bg-amber-50 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
-                          />
-                          {row.tx3 !== null && row.tx3 !== undefined && (
-                            <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 border-t-2 border-r-2 border-emerald-500 pointer-events-none" />
-                          )}
-                        </td>
-
-                        {/* TX4 with onPaste */}
-                        <td className="p-0 border-r border-slate-200 relative">
-                          <input
-                            ref={(el) => { inputRefs.current[`${row.studentId}_tx4`] = el; }}
-                            type="text"
-                            disabled={isLocked}
-                            value={row.tx4 !== null && row.tx4 !== undefined ? row.tx4 : ''}
-                            onChange={(e) => handleScoreChange(row.studentId, 'tx4', e.target.value)}
-                            onKeyDown={(e) => handleKeyDown(e, idx, 'tx4')}
-                            onPaste={(e) => handlePasteCell(e, idx, 'tx4')}
-                            placeholder=""
-                            className="w-full h-8 px-1 text-center font-bold text-slate-800 bg-transparent outline-none focus:bg-amber-50 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
-                          />
-                          {row.tx4 !== null && row.tx4 !== undefined && (
-                            <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 border-t-2 border-r-2 border-emerald-500 pointer-events-none" />
-                          )}
-                        </td>
-
-                        {/* TX5 with onPaste */}
-                        <td className="p-0 border-r border-slate-200 relative">
-                          <input
-                            ref={(el) => { inputRefs.current[`${row.studentId}_tx5`] = el; }}
-                            type="text"
-                            disabled={isLocked}
-                            value={row.tx5 !== null && row.tx5 !== undefined ? row.tx5 : ''}
-                            onChange={(e) => handleScoreChange(row.studentId, 'tx5', e.target.value)}
-                            onKeyDown={(e) => handleKeyDown(e, idx, 'tx5')}
-                            onPaste={(e) => handlePasteCell(e, idx, 'tx5')}
-                            placeholder=""
-                            className="w-full h-8 px-1 text-center font-bold text-slate-800 bg-transparent outline-none focus:bg-amber-50 focus:ring-1 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-400"
-                          />
-                          {row.tx5 !== null && row.tx5 !== undefined && (
-                            <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 border-t-2 border-r-2 border-emerald-500 pointer-events-none" />
-                          )}
-                        </td>
-
-                        {/* ĐĐGgk with onPaste */}
-                        <td className="p-0 border-r border-slate-200 relative bg-indigo-50/20">
-                          <input
-                            ref={(el) => { inputRefs.current[`${row.studentId}_gk`] = el; }}
-                            type="text"
-                            disabled={isLocked}
-                            value={row.gk !== null && row.gk !== undefined ? row.gk : ''}
-                            onChange={(e) => handleScoreChange(row.studentId, 'gk', e.target.value)}
-                            onKeyDown={(e) => handleKeyDown(e, idx, 'gk')}
-                            onPaste={(e) => handlePasteCell(e, idx, 'gk')}
-                            placeholder=""
-                            className="w-full h-8 px-1 text-center font-black text-indigo-900 bg-transparent outline-none focus:bg-amber-50 focus:ring-1 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-400"
-                          />
-                          {row.gk !== null && row.gk !== undefined && (
-                            <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 border-t-2 border-r-2 border-indigo-500 pointer-events-none" />
-                          )}
-                        </td>
-
-                        {/* ĐĐGck with onPaste */}
-                        <td className="p-0 border-r border-slate-200 relative bg-purple-50/20">
-                          <input
-                            ref={(el) => { inputRefs.current[`${row.studentId}_ck`] = el; }}
-                            type="text"
-                            disabled={isLocked}
-                            value={row.ck !== null && row.ck !== undefined ? row.ck : ''}
-                            onChange={(e) => handleScoreChange(row.studentId, 'ck', e.target.value)}
-                            onKeyDown={(e) => handleKeyDown(e, idx, 'ck')}
-                            onPaste={(e) => handlePasteCell(e, idx, 'ck')}
-                            placeholder=""
-                            className="w-full h-8 px-1 text-center font-black text-purple-900 bg-transparent outline-none focus:bg-amber-50 focus:ring-1 focus:ring-purple-500 disabled:bg-slate-100 disabled:text-slate-400"
-                          />
-                          {row.ck !== null && row.ck !== undefined && (
-                            <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 border-t-2 border-r-2 border-purple-500 pointer-events-none" />
-                          )}
-                        </td>
-
-                        {/* ĐTBmhk */}
-                        <td className="py-1.5 px-2 text-center border-r border-slate-200 font-black text-emerald-900 bg-emerald-50/40">
-                          {row.avgScore !== null && row.avgScore !== undefined ? (
+                        {/* ĐTBmhk / KQ Đánh giá */}
+                        <td className="py-1.5 px-2 text-center border-r border-slate-200 font-black text-emerald-900 bg-emerald-50/40 whitespace-nowrap">
+                          {!currentSubject.isScored ? (
+                            qualFinal === 'Đ' ? (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-extrabold">
+                                Đạt
+                              </span>
+                            ) : qualFinal === 'CĐ' ? (
+                              <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[11px] font-extrabold">
+                                Chưa đạt
+                              </span>
+                            ) : previewAvgMode && qualPreview ? (
+                              <span
+                                className={`text-[11px] font-bold ${
+                                  qualPreview === 'Đ' ? 'text-emerald-700' : 'text-rose-700'
+                                }`}
+                                title="Kết quả tạm tính (Chưa có ĐĐGck)"
+                              >
+                                {qualPreview === 'Đ' ? 'Đạt*' : 'Chưa đạt*'}
+                              </span>
+                            ) : (
+                              <span className="text-slate-300 font-normal">-</span>
+                            )
+                          ) : row.avgScore !== null && row.avgScore !== undefined ? (
                             <span className="text-sm font-black text-emerald-800">{row.avgScore}</span>
                           ) : previewAvgMode && previewAvg !== null ? (
                             <span className="text-xs text-purple-700 font-bold" title="Điểm trung bình tạm tính (Chưa có điểm CK)">
@@ -1636,9 +1826,10 @@ export const GradebookManager: React.FC = () => {
                             onClick={() => {
                               if (!st) return;
                               setContactStudent({ student: st, score: row });
-                              const repScore = row.avgScore ?? previewAvg ?? row.tx2 ?? row.tx1;
                               setContactMessage(
-                                `Kính gửi Phụ huynh em ${row.fullName}, GVCN ${classInfo.homeroomTeacher || 'Võ Văn Triết'} xin gửi thông báo kết quả học tập môn ${currentSubject.name} (Học kỳ ${selectedSemester}): Điểm TX: ${row.tx2 ?? row.tx1 ?? 'Đang cập nhật'}. Nhận xét: "${row.comment || 'Chăm chỉ, hoàn thành bài tập đầy đủ'}".`
+                                currentSubject.isScored
+                                  ? `Kính gửi Phụ huynh em ${row.fullName}, GVCN ${classInfo.homeroomTeacher || 'Võ Văn Triết'} xin gửi thông báo kết quả học tập môn ${currentSubject.name} (Học kỳ ${selectedSemester}): Điểm TX: ${row.tx2 ?? row.tx1 ?? 'Đang cập nhật'}. Nhận xét: "${row.comment || 'Chăm chỉ, hoàn thành bài tập đầy đủ'}".`
+                                  : `Kính gửi Phụ huynh em ${row.fullName}, GVCN ${classInfo.homeroomTeacher || 'Võ Văn Triết'} xin gửi kết quả đánh giá môn ${currentSubject.name} (Học kỳ ${selectedSemester}): ĐĐGgk: ${GradebookService.formatQualitativeLabel(row.gk) || 'Chưa có'} • ĐĐGck: ${GradebookService.formatQualitativeLabel(row.ck) || 'Chưa có'} • Kết quả: ${GradebookService.formatQualitativeLabel(row.avgScore) || GradebookService.formatQualitativeLabel(qualPreview) || 'Đang cập nhật'}. Nhận xét: "${row.comment || 'Hoàn thành yêu cầu môn học'}".`
                               );
                             }}
                             className={`p-1 rounded-md transition-all cursor-pointer ${
@@ -1646,7 +1837,7 @@ export const GradebookManager: React.FC = () => {
                                 ? 'text-emerald-700 bg-emerald-100 hover:bg-emerald-200'
                                 : 'text-slate-500 hover:text-blue-700 hover:bg-blue-50'
                             }`}
-                            title={row.isNotifiedParent ? 'Đã gửi thông báo điểm cho PH' : 'Gửi tin nhắn điểm cho Phụ Huynh'}
+                            title={row.isNotifiedParent ? 'Đã gửi thông báo cho PH' : 'Gửi tin nhắn kết quả cho Phụ Huynh'}
                           >
                             <Mail className="w-3.5 h-3.5" />
                           </button>
@@ -1667,9 +1858,10 @@ export const GradebookManager: React.FC = () => {
                 </span>
                 <span>•</span>
                 <span>
-                  Đã có điểm: <strong className="text-blue-700">{stats.entered}</strong> / {stats.total}
+                  {currentSubject.isScored ? 'Đã có điểm:' : 'Đã đánh giá:'}{' '}
+                  <strong className="text-blue-700">{stats.entered}</strong> / {stats.total}
                 </span>
-                {stats.overallAvg !== null && (
+                {currentSubject.isScored && stats.overallAvg !== null && (
                   <>
                     <span>•</span>
                     <span>
@@ -1679,12 +1871,26 @@ export const GradebookManager: React.FC = () => {
                 )}
               </div>
 
-              <div className="flex items-center gap-3 font-semibold text-[11px]">
-                <span className="text-emerald-700">Giỏi (≥8.0): {stats.goodCount}</span>
-                <span className="text-blue-700">Khá (6.5-7.9): {stats.fairCount}</span>
-                <span className="text-amber-700">Đạt (5.0-6.4): {stats.passCount}</span>
-                <span className="text-rose-700">Chưa đạt (&lt;5.0): {stats.failCount}</span>
-              </div>
+              {currentSubject.isScored ? (
+                <div className="flex items-center gap-3 font-semibold text-[11px]">
+                  <span className="text-emerald-700">Giỏi (≥8.0): {stats.goodCount}</span>
+                  <span className="text-blue-700">Khá (6.5-7.9): {stats.fairCount}</span>
+                  <span className="text-amber-700">Đạt (5.0-6.4): {stats.passCount}</span>
+                  <span className="text-rose-700">Chưa đạt (&lt;5.0): {stats.failCount}</span>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-3 font-semibold text-[11px]">
+                  <span className="text-emerald-700">
+                    Đạt (Đ): <strong>{stats.qualPassCount}</strong> (
+                    {stats.total > 0 ? Math.round((stats.qualPassCount / stats.total) * 1000) / 10 : 0}%)
+                  </span>
+                  <span className="text-rose-700">
+                    Chưa đạt (CĐ): <strong>{stats.qualFailCount}</strong> (
+                    {stats.total > 0 ? Math.round((stats.qualFailCount / stats.total) * 1000) / 10 : 0}%)
+                  </span>
+                  <span className="text-slate-500">Chưa ĐG: {stats.qualPendingCount}</span>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1804,9 +2010,17 @@ export const GradebookManager: React.FC = () => {
                   <option value="tx3">Cột TX3 (Đánh giá thường xuyên 3)</option>
                   <option value="tx4">Cột TX4 (Đánh giá thường xuyên 4)</option>
                   <option value="tx5">Cột TX5 (Đánh giá thường xuyên 5)</option>
-                  <option value="gk">Cột ĐĐGgk (Điểm giữa kỳ - Hệ số 2)</option>
-                  <option value="ck">Cột ĐĐGck (Điểm cuối kỳ - Hệ số 3)</option>
-                  <option value="all">Tất cả cột điểm (TX1 → TX5, GK, CK theo hàng)</option>
+                  <option value="gk">
+                    {currentSubject.isScored ? 'Cột ĐĐGgk (Điểm giữa kỳ - Hệ số 2)' : 'Cột ĐĐGgk (Giữa kỳ — Đ / CĐ)'}
+                  </option>
+                  <option value="ck">
+                    {currentSubject.isScored ? 'Cột ĐĐGck (Điểm cuối kỳ - Hệ số 3)' : 'Cột ĐĐGck (Cuối kỳ — Đ / CĐ)'}
+                  </option>
+                  <option value="all">
+                    {currentSubject.isScored
+                      ? 'Tất cả cột điểm (TX1 → TX5, GK, CK theo hàng)'
+                      : 'Tất cả cột đánh giá (TX1 → TX5, GK, CK theo hàng)'}
+                  </option>
                   <option value="comment">Cột Nhận xét</option>
                 </select>
               </div>
@@ -1844,11 +2058,23 @@ export const GradebookManager: React.FC = () => {
                 rows={6}
                 value={pasteRawText}
                 onChange={(e) => setPasteRawText(e.target.value)}
-                placeholder="Sao chép cột điểm từ Excel / Google Sheets rồi bấm Ctrl+V vào đây... (Ví dụ: 7.5 hoặc 8,0 trên mỗi dòng)"
+                placeholder={
+                  currentSubject.isScored
+                    ? 'Sao chép cột điểm từ Excel / Google Sheets rồi bấm Ctrl+V vào đây... (Ví dụ: 7.5 hoặc 8,0 trên mỗi dòng)'
+                    : 'Sao chép cột đánh giá từ Excel / Google Sheets rồi bấm Ctrl+V vào đây... (Ví dụ: Đ, Đạt, CĐ hoặc Chưa đạt trên mỗi dòng)'
+                }
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-xs font-mono font-medium focus:bg-white focus:outline-none focus:border-purple-500"
               />
               <p className="text-[11px] text-slate-500">
-                * Hỗ trợ tự động chuyển đổi cả dấu phẩy (<code>,</code>) và dấu chấm (<code>.</code>) thập phân.
+                {currentSubject.isScored ? (
+                  <>
+                    * Hỗ trợ tự động chuyển đổi cả dấu phẩy (<code>,</code>) và dấu chấm (<code>.</code>) thập phân.
+                  </>
+                ) : (
+                  <>
+                    * Tự động nhận diện <code>Đ</code>, <code>Đạt</code>, <code>CĐ</code>, <code>Chưa đạt</code> cho môn đánh giá bằng nhận xét.
+                  </>
+                )}
               </p>
             </div>
 

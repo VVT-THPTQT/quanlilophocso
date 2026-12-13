@@ -4647,13 +4647,13 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
       if (!imageBase64 || typeof imageBase64 !== "string" || imageBase64.length < 32) {
         return res.status(400).json({
           success: false,
-          message: "Vui lòng dán hoặc chọn một hình ảnh phiếu điểm VNEDU rõ nét.",
+          message: "Vui lòng chọn file PDF hoặc dán/chọn hình ảnh phiếu điểm VNEDU rõ nét.",
         });
       }
-      if (imageBase64.length > 14_000_000) {
+      if (imageBase64.length > 15_000_000) {
         return res.status(413).json({
           success: false,
-          message: "Ảnh có dung lượng quá lớn. Vui lòng chọn ảnh nhỏ hơn 10MB.",
+          message: "Tệp PDF hoặc ảnh có dung lượng quá lớn. Vui lòng chọn tệp nhỏ hơn 10MB.",
         });
       }
 
@@ -4671,7 +4671,7 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
         .join("\n");
 
       const systemInstruction = [
-        `Bạn là trợ lý trích xuất chính xác dữ liệu Bảng điểm / Phiếu điểm từ hệ thống VNEDU (hoặc SMAS / Excel chụp màn hình) cho Lớp ${className}.`,
+        `Bạn là trợ lý trích xuất chính xác dữ liệu Bảng điểm / Phiếu điểm (file PDF hoặc ảnh chụp) từ hệ thống VNEDU (hoặc SMAS / Excel) cho Lớp ${className}.`,
         "Các mã môn học chuẩn (`subjectId`) hợp lệ của trường THPT Quốc Thái:",
         "- `toan`: Toán / Toán học",
         "- `van`: Ngữ văn / Văn",
@@ -4684,14 +4684,15 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
         "- `ktpl`: Giáo dục kinh tế và pháp luật / GDKTPL / KTPL / GDCD",
         "- `tin`: Tin học / Tin",
         "- `cn`: Công nghệ / CN",
-        "- `gdtc`: Giáo dục thể chất / GDTC / Thể dục (xếp loại Đ / Đạt hoặc CĐ / Chưa đạt)",
+        "- `gdtc`: Giáo dục thể chất / GDTC / Thể dục (đánh giá bằng nhận xét: Đ / Đạt hoặc CĐ / Chưa đạt)",
         "- `gdqp`: Giáo dục quốc phòng và an ninh / GDQP / GDQPAN",
-        "- `hdtn`: Hoạt động trải nghiệm, hướng nghiệp / HĐTN / HĐTNHN (xếp loại Đ / Đạt hoặc CĐ / Chưa đạt)",
-        "- `gddp`: Giáo dục địa phương / GDĐP",
+        "- `hdtn`: Hoạt động trải nghiệm, hướng nghiệp / HĐTN / HĐTNHN (đánh giá bằng nhận xét: Đ / Đạt hoặc CĐ / Chưa đạt)",
+        "- `gddp`: Nội dung giáo dục của địa phương / Giáo dục địa phương / GDĐP (đánh giá bằng nhận xét: Đ / Đạt hoặc CĐ / Chưa đạt)",
         "",
-        "QUY TRÌNH BẮT BUỘC KHI ĐỌC BẢNG ĐIỂM VNEDU (CHỐNG NHẦM CỘT ĐĐGgk VÀO TX5):",
-        "BƯỚC 1 — Đọc kỹ hàng tiêu đề cột (thường gồm 2 dòng tiêu đề gộp ô trên VNEDU) trước khi đọc điểm:",
+        "QUY TRÌNH BẮT BUỘC KHI ĐỌC BẢNG ĐIỂM / FILE PDF VNEDU (CHỐNG NHẦM CỘT ĐĐGgk VÀO TX5):",
+        "BƯỚC 1 — Đọc kỹ hàng tiêu đề cột (thường gồm 2 dòng tiêu đề gộp ô trên VNEDU; trong file PDF tiêu đề có thể bị xuống dòng như `ĐĐG\\ngk`, `ĐĐGc\\nk`, `ĐTB\\nmhk`) trước khi đọc điểm:",
         "- Ghi lại toàn bộ tên cột từ trái sang phải vào `detectedColumns`.",
+        "- LƯU Ý CỘT HỌ VÀ TÊN TRONG PDF VNEDU: Cột `Họ và tên` thường chia thành 2 cột nhỏ cạnh nhau (Họ đệm | Tên, VD: `Mai Diệp Tuấn` | `Anh`). Hãy ghép lại đầy đủ thành `rawStudentName` (`\"Mai Diệp Tuấn Anh\"`).",
         "- Đếm CHÍNH XÁC số cột con nằm dưới nhóm tiêu đề `ĐĐGtx` (hoặc `Thường xuyên` / `TX` / `Miệng / 15p`) và điền vào `txSubColumnCount` (thường trên VNEDU chỉ có 3 hoặc 4 cột con đánh số 1, 2, 3, 4; một số môn có 5 cột).",
         "- Xác định ranh giới đường kẻ dọc kết thúc nhóm `ĐĐGtx`: cột ngay bên phải sau ranh giới nhóm `ĐĐGtx` có tiêu đề **`ĐĐGgk`** (hoặc `Giữa kỳ`, `GK`, `ĐĐG gk`, `HS 2`) -> ĐÂY LÀ TRƯỜNG `gk`, KHÔNG PHẢI `tx5`!",
         "- Cột tiếp theo sau `ĐĐGgk` có tiêu đề **`ĐĐGck`** (hoặc `Cuối kỳ`, `CK`, `ĐĐG ck`, `HS 3`) -> ĐÂY LÀ TRƯỜNG `ck`.",
@@ -4712,9 +4713,10 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
         "   - Nếu là Phiếu điểm cá nhân của 1 học sinh (hàng là các môn học, tên học sinh nằm ở phần tiêu đề phiếu): trả về 1 phần tử trong `rows` cho học sinh đó và điền đầy đủ điểm từng môn vào `multiSubjects` (ưu tiên ĐTBmhk / ĐTBm nếu có; nếu đang ở chế độ 1 môn `subject_semester` khớp tên môn `subjectName` thì đồng thời điền đúng `tx1..tx5`, `gk`, `ck`, `avgScore` của môn đó).",
         "Quy tắc bổ sung:",
         "- TUYỆT ĐỐI KHÔNG tự bịa ra điểm cho các ô trống. Ô nào trống trên ảnh thì trả về chuỗi rỗng \"\".",
-        "- Chuyển dấu phẩy thập phân kiểu Việt Nam (VD: 8,5 -> \"8.5\"). Giữ nguyên \"Đ\", \"Đạt\", \"CĐ\", \"Chưa đạt\" cho môn nhận xét (`gdtc`, `hdtn`).",
+        "- Chuyển dấu phẩy thập phân kiểu Việt Nam (VD: 8,5 -> \"8.5\"). Riêng 3 môn đánh giá bằng nhận xét là Giáo dục thể chất (`gdtc`), Hoạt động trải nghiệm, hướng nghiệp (`hdtn`), và Nội dung giáo dục của địa phương / Giáo dục địa phương (`gddp`): TẤT CẢ các cột (`tx1..tx5`, `gk`, `ck`, `avgScore`, `avgHK1`, `avgHK2`, `avgYear`) chỉ trả về \"Đ\" / \"Đạt\" hoặc \"CĐ\" / \"Chưa đạt\" (hoặc rỗng \"\" nếu ô trống), KHÔNG trả về điểm số. Giữ đúng nhận xét chữ ở cột `Nhận xét` (VD: \"Tham gia\", \"Hoàn thành tốt\"...) vào trường `comment`.",
+        "- Bỏ qua các dòng thống kê chân trang cuối bảng (như `THỐNG KÊ HỌC KỲ 1`, `Số học sinh đạt`, `Số lượng - Tỉ lệ (%)`, `Đạt`, `Chưa`, trang trắng).",
         "- Đối chiếu Mã HS hoặc Họ tên (và Ngày sinh nếu trùng tên) với DANH SÁCH LỚP để điền đúng `matchedStudentId`. Nếu không tìm thấy trong danh sách thì để \"\".",
-        "- Đọc đủ toàn bộ học sinh hiển thị trong ảnh, giữ đúng thứ tự từ trên xuống dưới.",
+        "- Đọc đủ toàn bộ học sinh hiển thị trong tệp PDF/ảnh, giữ đúng thứ tự từ trên xuống dưới.",
       ].join("\n");
 
       const semText = semester === "year" ? "Cả năm" : `Học kỳ ${semester}`;
@@ -4723,13 +4725,15 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
         rosterLines || "(Chưa có danh sách lớp)",
         "",
         `Ngữ cảnh người dùng đang mở: chế_độ="${expectedMode}", môn_đang_chọn="${subjectName}" (id="${subjectId}"), học_kỳ="${semText}".`,
-        "Hãy kiểm tra kỹ toàn bộ chiều ngang bảng từ trái sang phải, đặc biệt chú ý vùng bên phải sau các cột TX trống (TX3, TX4, TX5) để đọc đầy đủ không sót bất kỳ điểm nào ở cột ĐĐGgk (Giữa kỳ) và ĐĐGck (Cuối kỳ).",
+        "Hãy kiểm tra kỹ toàn bộ chiều ngang bảng từ trái sang phải, đặc biệt chú ý vùng bên phải sau các cột TX trống (TX2, TX3, TX4, TX5) để đọc đầy đủ không sót bất kỳ giá trị nào ở cột ĐĐGgk (Giữa kỳ), ĐĐGck (Cuối kỳ), ĐTBmhk và Nhận xét.",
       ].join("\n");
 
-      const safeMime =
-        typeof mimeType === "string" && /^image\/(jpeg|jpg|png|webp|gif|heic|heif)$/i.test(mimeType)
-          ? mimeType
-          : "image/jpeg";
+      const isPdf = typeof mimeType === "string" && /^application\/pdf$/i.test(mimeType);
+      const safeMime = isPdf
+        ? "application/pdf"
+        : typeof mimeType === "string" && /^image\/(jpeg|jpg|png|webp|gif|heic|heif)$/i.test(mimeType)
+        ? mimeType
+        : "image/jpeg";
 
       const ai = new GoogleGenAI({
         apiKey,
@@ -4987,7 +4991,7 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
             "NHIỆM VỤ ĐỐI CHIẾU CỘT ĐĐGgk (ĐIỂM GIỮA KỲ) CHÍNH XÁC:",
             "Trong ảnh bảng điểm VNEDU này, hãy BỎ QUA hoàn toàn các cột TX1, TX2, TX3, TX4, TX5 (kể cả khi TX3-TX5 để trống).",
             "Chỉ tập trung nhìn thẳng từ tiêu đề cột **`ĐĐGgk`** (và **`ĐĐGck`** nếu có) ở phía bên phải bảng, gióng thẳng theo đường kẻ dọc xuống từng dòng học sinh từ STT 1 đến hết bảng.",
-            "Đọc chính xác số điểm trong ô `ĐĐGgk` của TỪNG học sinh (ví dụ: 7.3, 7.0, 6.1, ...). Nếu ô `ĐĐGgk` thực sự để trống thì trả về \"\". Tuyệt đối không lấy nhầm điểm từ cột TX1 hay TX2.",
+            "Đọc chính xác giá trị trong ô `ĐĐGgk` của TỪNG học sinh (điểm số VD: 7.3, 7.0, 6.1... hoặc Đ / Đạt / CĐ / Chưa đạt đối với các môn đánh giá bằng nhận xét như GDTC, GDĐP, HĐTN). Nếu ô `ĐĐGgk` thực sự để trống thì trả về \"\". Tuyệt đối không lấy nhầm giá trị từ cột TX1 hay TX2.",
             "",
             "Danh sách các dòng cần đối chiếu theo đúng thứ tự từ trên xuống:",
             expectedRowList,

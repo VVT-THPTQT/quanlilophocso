@@ -401,7 +401,44 @@ export const StudentPortal: React.FC = () => {
                 {studentSubjectScores.map((item, idx) => {
                   const s = item.score;
                   const isScored = item.subject.isScored;
-                  const previewAvg = GradebookService.calculatePreviewTBM(s);
+                  const previewAvg = isScored ? GradebookService.calculatePreviewTBM(s) : null;
+                  const officialQualHK = !isScored
+                    ? GradebookService.parseQualitativeGrade(s.avgScore) ??
+                      GradebookService.calculateRemarkResultHK(s)
+                    : null;
+                  const previewQualHK =
+                    !isScored && !officialQualHK
+                      ? GradebookService.calculatePreviewRemarkResultHK(s)
+                      : null;
+                  const yearQual = !isScored
+                    ? GradebookService.parseQualitativeGrade(s.avgYear ?? s.avgScore) ??
+                      GradebookService.calculateYearRemark(s.avgHK1 ?? null, s.avgHK2 ?? null)
+                    : null;
+
+                  const renderCellVal = (val: any, numericColor: string) => {
+                    if (!isScored) {
+                      const q = GradebookService.parseQualitativeGrade(val);
+                      if (q === 'Đ') {
+                        return (
+                          <span className="inline-block px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                            Đạt
+                          </span>
+                        );
+                      }
+                      if (q === 'CĐ') {
+                        return (
+                          <span className="inline-block px-1.5 py-0.5 rounded-md bg-rose-100 text-rose-800 text-[10px] font-extrabold">
+                            CĐ
+                          </span>
+                        );
+                      }
+                      return <span className="text-slate-300">-</span>;
+                    }
+                    if (typeof val === 'number') {
+                      return <span className={numericColor}>{val.toFixed(1)}</span>;
+                    }
+                    return <span className="text-slate-300">-</span>;
+                  };
 
                   return (
                     <tr
@@ -412,31 +449,38 @@ export const StudentPortal: React.FC = () => {
                     >
                       <td className="py-2.5 px-3 text-center font-bold text-slate-500">{idx + 1}</td>
                       <td className="py-2.5 px-3">
-                        <div className="font-extrabold text-slate-900">{item.subject.name}</div>
+                        <div className="font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                          <span>{item.subject.name}</span>
+                          {!isScored && (
+                            <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">
+                              Nhận xét Đ/CĐ
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[10px] text-slate-500">GV: {item.subject.teacherName}</div>
                       </td>
                       {studentGradeSemester === 'year' ? (
                         <>
                           <td className="py-2.5 px-3 text-center font-bold font-mono bg-blue-50/20">
-                            {s.avgHK1 !== null && s.avgHK1 !== undefined ? (
-                              <span className="text-blue-800">{s.avgHK1.toFixed(1)}</span>
-                            ) : (
-                              <span className="text-slate-300">-</span>
-                            )}
+                            {renderCellVal(s.avgHK1, 'text-blue-800')}
                           </td>
                           <td className="py-2.5 px-3 text-center font-bold font-mono bg-blue-50/20">
-                            {s.avgHK2 !== null && s.avgHK2 !== undefined ? (
-                              <span className="text-blue-800">{s.avgHK2.toFixed(1)}</span>
-                            ) : (
-                              <span className="text-slate-300">-</span>
-                            )}
+                            {renderCellVal(s.avgHK2, 'text-blue-800')}
                           </td>
                           <td className="py-2.5 px-3 text-center font-mono bg-emerald-50/40">
                             {!isScored ? (
-                              <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                                Đạt
-                              </span>
-                            ) : s.avgYear !== null && s.avgYear !== undefined ? (
+                              yearQual === 'Đ' ? (
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                  Đạt
+                                </span>
+                              ) : yearQual === 'CĐ' ? (
+                                <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-bold">
+                                  Chưa đạt
+                                </span>
+                              ) : (
+                                <span className="text-slate-300">-</span>
+                              )
+                            ) : typeof s.avgYear === 'number' ? (
                               <span className="text-base font-black text-emerald-800">
                                 {s.avgYear.toFixed(1)}
                               </span>
@@ -448,60 +492,51 @@ export const StudentPortal: React.FC = () => {
                       ) : (
                         <>
                           <td className="py-2.5 px-2 text-center font-bold font-mono">
-                            {s.tx1 !== null && s.tx1 !== undefined ? (
-                              <span className="text-blue-700">{s.tx1.toFixed(1)}</span>
-                            ) : (
-                              <span className="text-slate-300">-</span>
-                            )}
+                            {renderCellVal(s.tx1, 'text-blue-700')}
                           </td>
                           <td className="py-2.5 px-2 text-center font-bold font-mono">
-                            {s.tx2 !== null && s.tx2 !== undefined ? (
-                              <span className="text-blue-700">{s.tx2.toFixed(1)}</span>
-                            ) : (
-                              <span className="text-slate-300">-</span>
-                            )}
+                            {renderCellVal(s.tx2, 'text-blue-700')}
                           </td>
                           <td className="py-2.5 px-2 text-center font-bold font-mono">
-                            {s.tx3 !== null && s.tx3 !== undefined ? (
-                              <span className="text-blue-700">{s.tx3.toFixed(1)}</span>
-                            ) : (
-                              <span className="text-slate-300">-</span>
-                            )}
+                            {renderCellVal(s.tx3, 'text-blue-700')}
                           </td>
                           <td className="py-2.5 px-2 text-center font-bold font-mono">
-                            {s.tx4 !== null && s.tx4 !== undefined ? (
-                              <span className="text-blue-700">{s.tx4.toFixed(1)}</span>
-                            ) : (
-                              <span className="text-slate-300">-</span>
-                            )}
+                            {renderCellVal(s.tx4, 'text-blue-700')}
                           </td>
                           <td className="py-2.5 px-2 text-center font-bold font-mono">
-                            {s.tx5 !== null && s.tx5 !== undefined ? (
-                              <span className="text-blue-700">{s.tx5.toFixed(1)}</span>
-                            ) : (
-                              <span className="text-slate-300">-</span>
-                            )}
+                            {renderCellVal(s.tx5, 'text-blue-700')}
                           </td>
                           <td className="py-2.5 px-3 text-center font-bold font-mono bg-blue-50/30">
-                            {s.gk !== null && s.gk !== undefined ? (
-                              <span className="text-indigo-700">{s.gk.toFixed(1)}</span>
-                            ) : (
-                              <span className="text-slate-300">-</span>
-                            )}
+                            {renderCellVal(s.gk, 'text-indigo-700')}
                           </td>
                           <td className="py-2.5 px-3 text-center font-bold font-mono bg-indigo-50/30">
-                            {s.ck !== null && s.ck !== undefined ? (
-                              <span className="text-purple-700">{s.ck.toFixed(1)}</span>
-                            ) : (
-                              <span className="text-slate-300">-</span>
-                            )}
+                            {renderCellVal(s.ck, 'text-purple-700')}
                           </td>
                           <td className="py-2.5 px-3 text-center font-mono bg-amber-50/60">
                             {!isScored ? (
-                              <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                                Đạt
-                              </span>
-                            ) : s.avgScore !== null && s.avgScore !== undefined ? (
+                              officialQualHK === 'Đ' ? (
+                                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                  Đạt
+                                </span>
+                              ) : officialQualHK === 'CĐ' ? (
+                                <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-bold">
+                                  Chưa đạt
+                                </span>
+                              ) : previewQualHK ? (
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    previewQualHK === 'Đ'
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                  }`}
+                                  title="Kết quả tạm tính trước khi có đánh giá cuối kỳ"
+                                >
+                                  {previewQualHK === 'Đ' ? 'Đạt' : 'CĐ'} (tạm)
+                                </span>
+                              ) : (
+                                <span className="text-slate-400 text-[10px] italic">Chờ CK</span>
+                              )
+                            ) : typeof s.avgScore === 'number' ? (
                               <span className="text-base font-black text-amber-800">
                                 {s.avgScore.toFixed(1)}
                               </span>

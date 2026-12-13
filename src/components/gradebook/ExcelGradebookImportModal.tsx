@@ -569,9 +569,9 @@ export const ExcelGradebookImportModal: React.FC<ExcelGradebookImportModalProps>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       {(
                         [
-                          ['avgHK1', 'ĐTB HK1'],
-                          ['avgHK2', 'ĐTB HK2'],
-                          ['avgYear', 'ĐTB Cả năm'],
+                          ['avgHK1', currentSubject.isScored ? 'ĐTB HK1' : 'KQ HK1 (Đ/CĐ)'],
+                          ['avgHK2', currentSubject.isScored ? 'ĐTB HK2' : 'KQ HK2 (Đ/CĐ)'],
+                          ['avgYear', currentSubject.isScored ? 'ĐTB Cả năm' : 'KQ Cả năm'],
                           ['comment', 'Nhận xét'],
                         ] as [SubjectColKey, string][]
                       ).map(([k, lbl]) => (
@@ -610,7 +610,7 @@ export const ExcelGradebookImportModal: React.FC<ExcelGradebookImportModalProps>
                           ['tx5', 'TX5'],
                           ['gk', 'ĐĐGgk'],
                           ['ck', 'ĐĐGck'],
-                          ['avgScore', 'ĐTBmhk'],
+                          ['avgScore', currentSubject.isScored ? 'ĐTBmhk' : 'KQ Đánh giá'],
                           ['comment', 'Nhận xét'],
                         ] as [SubjectColKey, string][]
                       ).map(([k, lbl]) => (
@@ -672,7 +672,9 @@ export const ExcelGradebookImportModal: React.FC<ExcelGradebookImportModalProps>
                           <th className="py-2 px-1.5 border-r border-slate-200 text-center">TX5</th>
                           <th className="py-2 px-1.5 border-r border-slate-200 text-center">GK</th>
                           <th className="py-2 px-1.5 border-r border-slate-200 text-center">CK</th>
-                          <th className="py-2 px-1.5 border-r border-slate-200 text-center">ĐTB</th>
+                          <th className="py-2 px-1.5 border-r border-slate-200 text-center">
+                            {currentSubject.isScored ? 'ĐTB' : 'KQ'}
+                          </th>
                           <th className="py-2 px-2">Nhận xét</th>
                         </>
                       )}
@@ -731,15 +733,26 @@ export const ExcelGradebookImportModal: React.FC<ExcelGradebookImportModalProps>
                               ))
                             ) : importMode === 'subject_year' ? (
                               <>
-                                <td className="py-1.5 px-2 border-r border-slate-200 text-center font-bold">
-                                  {m.parsedValues.avgHK1 ?? '-'}
-                                </td>
-                                <td className="py-1.5 px-2 border-r border-slate-200 text-center font-bold">
-                                  {m.parsedValues.avgHK2 ?? '-'}
-                                </td>
-                                <td className="py-1.5 px-2 border-r border-slate-200 text-center font-black text-emerald-700">
-                                  {m.parsedValues.avgYear ?? '-'}
-                                </td>
+                                {(['avgHK1', 'avgHK2', 'avgYear'] as const).map((col) => {
+                                  const v = m.parsedValues[col];
+                                  const isQ = v === 'Đ' || v === 'CĐ';
+                                  return (
+                                    <td
+                                      key={col}
+                                      className={`py-1.5 px-2 border-r border-slate-200 text-center font-bold ${
+                                        v === 'Đ'
+                                          ? 'text-emerald-700'
+                                          : v === 'CĐ'
+                                          ? 'text-rose-700'
+                                          : col === 'avgYear'
+                                          ? 'font-black text-emerald-700'
+                                          : 'text-slate-800'
+                                      }`}
+                                    >
+                                      {isQ ? (v === 'Đ' ? 'Đạt' : 'CĐ') : v ?? '-'}
+                                    </td>
+                                  );
+                                })}
                                 <td className="py-1.5 px-2 text-slate-600 truncate max-w-[160px]">
                                   {m.parsedValues.comment ?? ''}
                                 </td>
@@ -747,14 +760,24 @@ export const ExcelGradebookImportModal: React.FC<ExcelGradebookImportModalProps>
                             ) : (
                               <>
                                 {(['tx1', 'tx2', 'tx3', 'tx4', 'tx5', 'gk', 'ck', 'avgScore'] as SubjectColKey[]).map(
-                                  (col) => (
-                                    <td
-                                      key={col}
-                                      className="py-1.5 px-1.5 border-r border-slate-200 text-center font-bold text-slate-800"
-                                    >
-                                      {m.parsedValues[col] ?? '-'}
-                                    </td>
-                                  )
+                                  (col) => {
+                                    const v = m.parsedValues[col];
+                                    const isQ = v === 'Đ' || v === 'CĐ';
+                                    return (
+                                      <td
+                                        key={col}
+                                        className={`py-1.5 px-1.5 border-r border-slate-200 text-center font-bold ${
+                                          v === 'Đ'
+                                            ? 'text-emerald-700'
+                                            : v === 'CĐ'
+                                            ? 'text-rose-700'
+                                            : 'text-slate-800'
+                                        }`}
+                                      >
+                                        {isQ ? (v === 'Đ' ? 'Đạt' : 'CĐ') : v ?? '-'}
+                                      </td>
+                                    );
+                                  }
                                 )}
                                 <td className="py-1.5 px-2 text-slate-600 truncate max-w-[150px]">
                                   {m.parsedValues.comment ?? ''}

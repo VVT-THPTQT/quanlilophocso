@@ -574,6 +574,9 @@ export interface YearlyEvaluationReport {
 // SỔ ĐIỂM BỘ MÔN (GRADEBOOK) THEO THÔNG TƯ 22/2021/TT-BGDĐT
 // =========================================================================
 
+export type QualitativeGrade = 'Đ' | 'CĐ';
+export type GradeCellValue = number | QualitativeGrade | null;
+
 export interface SubjectScore {
   id: string; // e.g. `${classId}_hk${semester}_${subjectId}_${studentId}`
   studentId: string;
@@ -586,24 +589,24 @@ export interface SubjectScore {
   semester: 1 | 2 | 'year';
   academicYear: string;
 
-  // ĐĐGtx (Đánh giá thường xuyên - 5 cột TX1 đến TX5)
-  tx1?: number | null;
-  tx2?: number | null;
-  tx3?: number | null;
-  tx4?: number | null;
-  tx5?: number | null;
+  // ĐĐGtx (Đánh giá thường xuyên - 5 cột TX1 đến TX5; số 0-10 hoặc 'Đ'/'CĐ' cho môn nhận xét)
+  tx1?: GradeCellValue;
+  tx2?: GradeCellValue;
+  tx3?: GradeCellValue;
+  tx4?: GradeCellValue;
+  tx5?: GradeCellValue;
 
-  // ĐĐGgk (Đánh giá giữa kỳ - Hệ số 2)
-  gk?: number | null;
+  // ĐĐGgk (Đánh giá giữa kỳ - Hệ số 2 cho môn tính điểm, hoặc 'Đ'/'CĐ' cho môn nhận xét)
+  gk?: GradeCellValue;
 
-  // ĐĐGck (Đánh giá cuối kỳ - Hệ số 3)
-  ck?: number | null;
+  // ĐĐGck (Đánh giá cuối kỳ - Hệ số 3 cho môn tính điểm, hoặc 'Đ'/'CĐ' cho môn nhận xét)
+  ck?: GradeCellValue;
 
-  // ĐTBmhk / ĐTBmcn
-  avgScore?: number | null;
-  avgHK1?: number | null;
-  avgHK2?: number | null;
-  avgYear?: number | null;
+  // ĐTBmhk / ĐTBmcn (hoặc 'Đ'/'CĐ' cho môn đánh giá bằng nhận xét)
+  avgScore?: GradeCellValue;
+  avgHK1?: GradeCellValue;
+  avgHK2?: GradeCellValue;
+  avgYear?: GradeCellValue;
 
   // Nhận xét giáo viên
   comment?: string;
@@ -626,7 +629,7 @@ export interface SubjectItem {
   teacherName: string;
   authorizedTeachersCount: number;
   grade: number;
-  isScored: boolean; // true = cho điểm số (Toán, Văn...), false = đánh giá bằng nhận xét Đ/CĐ
+  isScored: boolean; // true = cho điểm số (Toán, Văn...), false = đánh giá bằng nhận xét Đ/CĐ (GDTC, GDĐP, HĐTN)
   txCount: number; // số lượng cột TX (thường là 4 hoặc 5)
 }
 
@@ -638,7 +641,7 @@ export interface StudentSubjectSummary {
   dob: string;
   group: string;
   subjectAverages: Record<string, number | null>; // subjectId -> avgScore
-  subjectRemarks: Record<string, string>; // subjectId -> Đạt / Chưa đạt (cho GDTC, HDTN)
+  subjectRemarks: Record<string, string>; // subjectId -> Đạt / Chưa đạt (cho GDTC, GDĐP, HĐTN)
   overallAvg: number | null; // Điểm trung bình tất cả các môn tính điểm
   academicRank: 'Tốt' | 'Khá' | 'Đạt' | 'Chưa đạt' | 'Chưa đủ điểm'; // Xếp loại học tập theo TT 22
   conductRank?: 'Tốt' | 'Khá' | 'Đạt' | 'Chưa đạt'; // Xếp loại rèn luyện theo QĐ 88

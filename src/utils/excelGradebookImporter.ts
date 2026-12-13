@@ -139,7 +139,7 @@ const SUBJECT_HEADER_ALIASES: Record<string, string[]> = {
   gdtc: ['gdtc', 'theduc', 'giaoducthechat'],
   gdqp: ['gdqp', 'gdqpan', 'quocphong', 'giaoducquocphongvaanninh'],
   hdtn: ['hdtn', 'hdtnhn', 'trainghiem', 'hoatdongtrainghiemhuongnghiep'],
-  gddp: ['gddp', 'diaphuong', 'giaoducdiaphuong'],
+  gddp: ['gddp', 'diaphuong', 'giaoducdiaphuong', 'noidunggiaoduccuadiaphuong', 'ndgddp', 'ndgdcdp'],
 };
 
 function matchSubjectColumn(headerNorm: string): string | null {
@@ -163,8 +163,8 @@ function scoreHeaderRowCandidate(row: any[]): number {
     if (['hovaten', 'hoten', 'hotenhocsinh', 'tensinhvien', 'tenhocsinh', 'hodem', 'ho'].includes(c)) score += 5;
     if (c === 'ten') score += 3;
     if (['ngaysinh', 'dob', 'namsinh'].includes(c)) score += 2;
-    if (['tx1', 'tx2', 'tx3', 'tx4', 'tx5', 'ddgtx', 'gk', 'ddggk', 'ck', 'ddgck', 'dtbmhk', 'dtb', 'tbm'].includes(c)) score += 4;
-    if (['dtbhk1', 'dtbhk2', 'dtbcanam', 'dtbmcn', 'nhanxet'].includes(c)) score += 4;
+    if (['tx1', 'tx2', 'tx3', 'tx4', 'tx5', 'ddgtx', 'gk', 'ddggk', 'ck', 'ddgck', 'dtbmhk', 'dtb', 'tbm', 'kqdanhgia', 'ketqua'].includes(c)) score += 4;
+    if (['dtbhk1', 'dtbhk2', 'dtbcanam', 'dtbmcn', 'kqhk1', 'kqhk2', 'kqcanam', 'nhanxet'].includes(c)) score += 4;
     if (matchSubjectColumn(c)) score += 3;
   }
   return score;
@@ -288,23 +288,23 @@ export function analyzeWorksheet(
     }
 
     // Subject semester / year columns
-    if (c === 'tx1' || c === 'ddgtx1' || c === 'diemtx1' || c === 'heso11' || c === 'cot1') {
+    if (c === 'tx1' || c.startsWith('tx1') || c === 'ddgtx1' || c === 'diemtx1' || c === 'heso11' || c === 'cot1') {
       subjectFieldCols.tx1 = index;
       return;
     }
-    if (c === 'tx2' || c === 'ddgtx2' || c === 'diemtx2' || c === 'heso12' || c === 'cot2') {
+    if (c === 'tx2' || c.startsWith('tx2') || c === 'ddgtx2' || c === 'diemtx2' || c === 'heso12' || c === 'cot2') {
       subjectFieldCols.tx2 = index;
       return;
     }
-    if (c === 'tx3' || c === 'ddgtx3' || c === 'diemtx3' || c === 'heso13' || c === 'cot3') {
+    if (c === 'tx3' || c.startsWith('tx3') || c === 'ddgtx3' || c === 'diemtx3' || c === 'heso13' || c === 'cot3') {
       subjectFieldCols.tx3 = index;
       return;
     }
-    if (c === 'tx4' || c === 'ddgtx4' || c === 'diemtx4' || c === 'heso14' || c === 'cot4') {
+    if (c === 'tx4' || c.startsWith('tx4') || c === 'ddgtx4' || c === 'diemtx4' || c === 'heso14' || c === 'cot4') {
       subjectFieldCols.tx4 = index;
       return;
     }
-    if (c === 'tx5' || c === 'ddgtx5' || c === 'diemtx5' || c === 'heso15' || c === 'cot5') {
+    if (c === 'tx5' || c.startsWith('tx5') || c === 'ddgtx5' || c === 'diemtx5' || c === 'heso15' || c === 'cot5') {
       subjectFieldCols.tx5 = index;
       return;
     }
@@ -339,19 +339,29 @@ export function analyzeWorksheet(
       if (subjectFieldCols.ck == null) subjectFieldCols.ck = index;
       return;
     }
-    if (c === 'dtbhk1' || c === 'tbmhk1' || c === 'hk1' || c === 'diemhk1') {
+    if (c === 'dtbhk1' || c === 'tbmhk1' || c === 'hk1' || c === 'diemhk1' || c.startsWith('kqhk1')) {
       subjectFieldCols.avgHK1 = index;
       return;
     }
-    if (c === 'dtbhk2' || c === 'tbmhk2' || c === 'hk2' || c === 'diemhk2') {
+    if (c === 'dtbhk2' || c === 'tbmhk2' || c === 'hk2' || c === 'diemhk2' || c.startsWith('kqhk2')) {
       subjectFieldCols.avgHK2 = index;
       return;
     }
-    if (c === 'dtbcanam' || c === 'dtbmcn' || c === 'tbmcn' || c === 'canam') {
+    if (c === 'dtbcanam' || c === 'dtbmcn' || c === 'tbmcn' || c === 'canam' || c.startsWith('kqcanam') || c === 'kqcn') {
       subjectFieldCols.avgYear = index;
       return;
     }
-    if (c === 'dtbmhk' || c === 'dtb' || c === 'tbm' || c === 'diemtb' || c === 'trungbinhmon') {
+    if (
+      c === 'dtbmhk' ||
+      c === 'dtb' ||
+      c === 'tbm' ||
+      c === 'diemtb' ||
+      c === 'trungbinhmon' ||
+      c === 'kqdanhgia' ||
+      c === 'kq' ||
+      c === 'ketqua' ||
+      c === 'ketquadanhgia'
+    ) {
       subjectFieldCols.avgScore = index;
       return;
     }
@@ -366,6 +376,37 @@ export function analyzeWorksheet(
       multiSubjectCols[matchedSubId] = index;
     }
   });
+
+  // Detect VNEDU split "Họ và tên" merged across 2 adjacent columns (e.g., col 1 = "Họ và tên" [Họ đệm], col 2 = empty header [Tên])
+  if (fullNameCol !== null && firstNameCol === null) {
+    const nextIdx = fullNameCol + 1;
+    const nextColHeader = columns[nextIdx]?.label || '';
+    const nextColIsUnnamed =
+      !nextColHeader ||
+      /^cột\s+\d+$/i.test(nextColHeader.trim()) ||
+      compactKey(nextColHeader) === compactKey(columns[fullNameCol]?.label || '');
+    const nextIsNotMappedToScore =
+      !Object.values(subjectFieldCols).includes(nextIdx) &&
+      !Object.values(multiSubjectCols).includes(nextIdx) &&
+      dobCol !== nextIdx &&
+      studentCodeCol !== nextIdx;
+
+    if (nextColIsUnnamed && nextIsNotMappedToScore) {
+      let textSamples = 0;
+      const sampleEnd = Math.min(rawRows.length, effectiveDataStartRow + 10);
+      for (let r = effectiveDataStartRow; r < sampleEnd; r++) {
+        const v = String(rawRows[r]?.[nextIdx] ?? '').trim();
+        if (v && /^[A-Za-zÀ-ỹ\s]+$/.test(v) && v.length <= 25 && !['đ', 'đạt', 'cđ', 'chưa đạt'].includes(v.toLowerCase())) {
+          textSamples++;
+        }
+      }
+      if (textSamples >= 2) {
+        lastNameCol = fullNameCol;
+        firstNameCol = nextIdx;
+        fullNameCol = null;
+      }
+    }
+  }
 
   // Determine detected mode
   const multiSubjectCount = Object.keys(multiSubjectCols).length;
@@ -460,16 +501,26 @@ export function matchExcelRowsToStudents(
 
     const rawDob = dobCol !== null ? parseExcelDob(row[dobCol]) : '';
 
-    // Skip footer/summary rows like "Tổng số", "Giáo viên bộ môn", "Ghi chú"
+    // Skip footer/summary rows like "Tổng số", "Thống kê học kỳ", "Số học sinh đạt", "Giáo viên bộ môn", "Ghi chú"
     const nameNorm = normalizeTextVN(rawName);
+    const firstCellNorm = normalizeTextVN(row[0]);
     if (
-      !rawCode &&
-      (!nameNorm ||
-        nameNorm.startsWith('tong ') ||
-        nameNorm.startsWith('si so') ||
-        nameNorm.startsWith('ghi chu') ||
-        nameNorm.startsWith('giao vien') ||
-        nameNorm.startsWith('nguoi lap'))
+      firstCellNorm.startsWith('thong ke') ||
+      firstCellNorm.startsWith('so hoc sinh') ||
+      firstCellNorm.startsWith('so luong') ||
+      nameNorm.startsWith('thong ke') ||
+      nameNorm.startsWith('so hoc sinh') ||
+      nameNorm.startsWith('so luong') ||
+      (!rawCode &&
+        (!nameNorm ||
+          nameNorm === 'dat' ||
+          nameNorm === 'chua' ||
+          nameNorm === 'chua dat' ||
+          nameNorm.startsWith('tong ') ||
+          nameNorm.startsWith('si so') ||
+          nameNorm.startsWith('ghi chu') ||
+          nameNorm.startsWith('giao vien') ||
+          nameNorm.startsWith('nguoi lap')))
     ) {
       continue;
     }
@@ -533,43 +584,62 @@ export function matchExcelRowsToStudents(
         }
       }
     } else if (mode === 'subject_year') {
-      const h1 = subjectFieldCols.avgHK1 != null ? parseScoreCell(row[subjectFieldCols.avgHK1]) : null;
-      const h2 = subjectFieldCols.avgHK2 != null ? parseScoreCell(row[subjectFieldCols.avgHK2]) : null;
-      const y = subjectFieldCols.avgYear != null ? parseScoreCell(row[subjectFieldCols.avgYear]) : null;
-      const cmt = subjectFieldCols.comment != null ? String(row[subjectFieldCols.comment] ?? '').trim() : '';
+      const yearKeys: Array<{ key: 'avgHK1' | 'avgHK2' | 'avgYear'; label: string }> = [
+        { key: 'avgHK1', label: 'HK1' },
+        { key: 'avgHK2', label: 'HK2' },
+        { key: 'avgYear', label: 'Cả năm' },
+      ];
 
-      if (h1 !== null) {
-        parsedValues.avgHK1 = h1;
-        hasAnyValue = true;
-      }
-      if (h2 !== null) {
-        parsedValues.avgHK2 = h2;
-        hasAnyValue = true;
-      }
-      if (y !== null) {
-        parsedValues.avgYear = y;
-        hasAnyValue = true;
-      }
+      yearKeys.forEach(({ key, label }) => {
+        const colIdx = subjectFieldCols[key];
+        if (colIdx === null || colIdx === undefined) return;
+        const rawCell = row[colIdx];
+        if (String(rawCell ?? '').trim() === '') return;
+
+        if (!isSubjectScored) {
+          const qVal = GradebookService.parseQualitativeGrade(rawCell);
+          if (qVal !== null) {
+            parsedValues[key] = qVal;
+            hasAnyValue = true;
+          } else {
+            warnings.push(`Giá trị "${String(rawCell).trim()}" ở cột ${label} không hợp lệ (chỉ nhận Đ / Đạt hoặc CĐ / Chưa đạt).`);
+          }
+        } else {
+          const num = parseScoreCell(rawCell);
+          if (num !== null) {
+            parsedValues[key] = num;
+            hasAnyValue = true;
+          } else {
+            warnings.push(`Giá trị "${String(rawCell).trim()}" ở cột ${label} không hợp lệ (0–10).`);
+          }
+        }
+      });
+
+      const cmt = subjectFieldCols.comment != null ? String(row[subjectFieldCols.comment] ?? '').trim() : '';
       if (cmt) {
         parsedValues.comment = cmt;
         hasAnyValue = true;
       }
     } else {
       // subject_semester
-      const numericKeys: SubjectColKey[] = ['tx1', 'tx2', 'tx3', 'tx4', 'tx5', 'gk', 'ck', 'avgScore'];
-      numericKeys.forEach((k) => {
+      const scoreKeys: SubjectColKey[] = ['tx1', 'tx2', 'tx3', 'tx4', 'tx5', 'gk', 'ck', 'avgScore'];
+      scoreKeys.forEach((k) => {
         const colIdx = subjectFieldCols[k];
         if (colIdx === null || colIdx === undefined) return;
         const rawCell = row[colIdx];
         if (String(rawCell ?? '').trim() === '') return;
 
-        if (!isSubjectScored && k !== 'avgScore') {
-          const evalRes = parseEvaluatedRemarkCell(rawCell);
-          if (evalRes) {
-            parsedValues.comment = evalRes;
+        if (!isSubjectScored) {
+          const qVal = GradebookService.parseQualitativeGrade(rawCell);
+          if (qVal !== null) {
+            parsedValues[k] = qVal;
             hasAnyValue = true;
-            return;
+          } else {
+            warnings.push(
+              `Giá trị "${String(rawCell).trim()}" ở cột ${k.toUpperCase()} không hợp lệ (chỉ nhận Đ / Đạt hoặc CĐ / Chưa đạt).`
+            );
           }
+          return;
         }
 
         const num = parseScoreCell(rawCell);
@@ -637,40 +707,73 @@ export function applyMatchedRowsToSubjectScores(
     let rowModified = false;
 
     if (mode === 'subject_year') {
-      const h1 = match.parsedValues.avgHK1 as number | undefined;
-      const h2 = match.parsedValues.avgHK2 as number | undefined;
-      const y = match.parsedValues.avgYear as number | undefined;
+      if (!isSubjectScored) {
+        const h1 = GradebookService.parseQualitativeGrade(match.parsedValues.avgHK1);
+        const h2 = GradebookService.parseQualitativeGrade(match.parsedValues.avgHK2);
+        const y = GradebookService.parseQualitativeGrade(match.parsedValues.avgYear);
 
-      if (h1 !== undefined) {
-        next.avgHK1 = h1;
-        updatedCellsCount++;
-        rowModified = true;
-      } else if (overwriteEmptyCells) {
-        next.avgHK1 = null;
-      }
+        if (h1 !== null) {
+          next.avgHK1 = h1;
+          updatedCellsCount++;
+          rowModified = true;
+        } else if (overwriteEmptyCells) {
+          next.avgHK1 = null;
+        }
 
-      if (h2 !== undefined) {
-        next.avgHK2 = h2;
-        updatedCellsCount++;
-        rowModified = true;
-      } else if (overwriteEmptyCells) {
-        next.avgHK2 = null;
-      }
+        if (h2 !== null) {
+          next.avgHK2 = h2;
+          updatedCellsCount++;
+          rowModified = true;
+        } else if (overwriteEmptyCells) {
+          next.avgHK2 = null;
+        }
 
-      const calculatedYear = GradebookService.calculateYearTBM(next.avgHK1 ?? null, next.avgHK2 ?? null);
-      if (y !== undefined && calculatedYear === null) {
-        next.avgYear = y;
-        next.avgScore = y;
-        updatedCellsCount++;
-        rowModified = true;
-      } else if (y !== undefined && (h1 === undefined || h2 === undefined)) {
-        next.avgYear = y;
-        next.avgScore = y;
-        updatedCellsCount++;
-        rowModified = true;
+        const calculatedYear = GradebookService.calculateYearRemark(next.avgHK1 ?? null, next.avgHK2 ?? null);
+        if (y !== null && (h2 === null || calculatedYear === null)) {
+          next.avgYear = y;
+          next.avgScore = y;
+          updatedCellsCount++;
+          rowModified = true;
+        } else {
+          next.avgYear = calculatedYear;
+          next.avgScore = calculatedYear;
+        }
       } else {
-        next.avgYear = calculatedYear;
-        next.avgScore = calculatedYear;
+        const h1 = typeof match.parsedValues.avgHK1 === 'number' ? match.parsedValues.avgHK1 : undefined;
+        const h2 = typeof match.parsedValues.avgHK2 === 'number' ? match.parsedValues.avgHK2 : undefined;
+        const y = typeof match.parsedValues.avgYear === 'number' ? match.parsedValues.avgYear : undefined;
+
+        if (h1 !== undefined) {
+          next.avgHK1 = h1;
+          updatedCellsCount++;
+          rowModified = true;
+        } else if (overwriteEmptyCells) {
+          next.avgHK1 = null;
+        }
+
+        if (h2 !== undefined) {
+          next.avgHK2 = h2;
+          updatedCellsCount++;
+          rowModified = true;
+        } else if (overwriteEmptyCells) {
+          next.avgHK2 = null;
+        }
+
+        const calculatedYear = GradebookService.calculateYearTBM(next.avgHK1 ?? null, next.avgHK2 ?? null);
+        if (y !== undefined && calculatedYear === null) {
+          next.avgYear = y;
+          next.avgScore = y;
+          updatedCellsCount++;
+          rowModified = true;
+        } else if (y !== undefined && (h1 === undefined || h2 === undefined)) {
+          next.avgYear = y;
+          next.avgScore = y;
+          updatedCellsCount++;
+          rowModified = true;
+        } else {
+          next.avgYear = calculatedYear;
+          next.avgScore = calculatedYear;
+        }
       }
 
       if (typeof match.parsedValues.comment === 'string') {
@@ -690,7 +793,16 @@ export function applyMatchedRowsToSubjectScores(
       ];
       scoreKeys.forEach((k) => {
         const val = match.parsedValues[k];
-        if (typeof val === 'number') {
+        if (!isSubjectScored) {
+          const qVal = GradebookService.parseQualitativeGrade(val);
+          if (qVal !== null) {
+            next[k] = qVal;
+            updatedCellsCount++;
+            rowModified = true;
+          } else if (overwriteEmptyCells) {
+            next[k] = null;
+          }
+        } else if (typeof val === 'number') {
           next[k] = val;
           updatedCellsCount++;
           rowModified = true;
@@ -699,15 +811,29 @@ export function applyMatchedRowsToSubjectScores(
         }
       });
 
-      const calculatedAvg = GradebookService.calculateTBMHK(next, isSubjectScored);
-      if (calculatedAvg !== null) {
-        next.avgScore = calculatedAvg;
-      } else if (typeof match.parsedValues.avgScore === 'number') {
-        next.avgScore = match.parsedValues.avgScore;
-        updatedCellsCount++;
-        rowModified = true;
-      } else if (overwriteEmptyCells) {
-        next.avgScore = null;
+      if (!isSubjectScored) {
+        const calculatedRemark = GradebookService.calculateRemarkResultHK(next);
+        const importedAvg = GradebookService.parseQualitativeGrade(match.parsedValues.avgScore);
+        if (calculatedRemark !== null) {
+          next.avgScore = calculatedRemark;
+        } else if (importedAvg !== null) {
+          next.avgScore = importedAvg;
+          updatedCellsCount++;
+          rowModified = true;
+        } else if (overwriteEmptyCells) {
+          next.avgScore = null;
+        }
+      } else {
+        const calculatedAvg = GradebookService.calculateTBMHK(next, isSubjectScored);
+        if (calculatedAvg !== null) {
+          next.avgScore = calculatedAvg;
+        } else if (typeof match.parsedValues.avgScore === 'number') {
+          next.avgScore = match.parsedValues.avgScore;
+          updatedCellsCount++;
+          rowModified = true;
+        } else if (overwriteEmptyCells) {
+          next.avgScore = null;
+        }
       }
 
       if (typeof match.parsedValues.comment === 'string') {
@@ -788,9 +914,26 @@ export function applyMultiSubjectSummaryImport(
       }
 
       if (!subj.isScored && typeof incomingVal === 'string') {
+        const qVal = GradebookService.parseQualitativeGrade(incomingVal);
+        const label = qVal === 'CĐ' ? 'Chưa đạt' : qVal === 'Đ' ? 'Đạt' : incomingVal;
+        const existingCommentIsGeneric =
+          !row.comment ||
+          row.comment.trim() === '' ||
+          GradebookService.parseQualitativeGrade(row.comment) !== null;
+
+        if (semester === 'year') {
+          return {
+            ...row,
+            avgYear: qVal,
+            avgScore: qVal,
+            comment: existingCommentIsGeneric ? label : row.comment,
+            updatedAt: nowIso,
+          };
+        }
         return {
           ...row,
-          comment: incomingVal,
+          avgScore: qVal,
+          comment: existingCommentIsGeneric ? label : row.comment,
           updatedAt: nowIso,
         };
       }
@@ -861,7 +1004,9 @@ export function downloadGradebookTemplateExcel(
   }
 
   if (mode === 'subject_year') {
-    const headers = ['STT', 'Mã HS', 'Họ và tên', 'Ngày sinh', 'ĐTB HK1', 'ĐTB HK2', 'ĐTB Cả năm', 'Nhận xét cả năm'];
+    const headers = subject.isScored
+      ? ['STT', 'Mã HS', 'Họ và tên', 'Ngày sinh', 'ĐTB HK1', 'ĐTB HK2', 'ĐTB Cả năm', 'Nhận xét cả năm']
+      : ['STT', 'Mã HS', 'Họ và tên', 'Ngày sinh', 'KQ HK1 (Đ/CĐ)', 'KQ HK2 (Đ/CĐ)', 'KQ Cả năm (Đ/CĐ)', 'Nhận xét cả năm'];
     const rows = students.map((st, idx) => [
       idx + 1,
       st.studentCode,
@@ -883,21 +1028,37 @@ export function downloadGradebookTemplateExcel(
     return;
   }
 
-  const headers = [
-    'STT',
-    'Mã HS',
-    'Họ và tên',
-    'Ngày sinh',
-    'TX1',
-    'TX2',
-    'TX3',
-    'TX4',
-    'TX5',
-    'ĐĐGgk (Hệ số 2)',
-    'ĐĐGck (Hệ số 3)',
-    'ĐTBmhk',
-    'Nhận xét',
-  ];
+  const headers = subject.isScored
+    ? [
+        'STT',
+        'Mã HS',
+        'Họ và tên',
+        'Ngày sinh',
+        'TX1',
+        'TX2',
+        'TX3',
+        'TX4',
+        'TX5',
+        'ĐĐGgk (Hệ số 2)',
+        'ĐĐGck (Hệ số 3)',
+        'ĐTBmhk',
+        'Nhận xét',
+      ]
+    : [
+        'STT',
+        'Mã HS',
+        'Họ và tên',
+        'Ngày sinh',
+        'TX1',
+        'TX2',
+        'TX3',
+        'TX4',
+        'TX5',
+        'ĐĐGgk',
+        'ĐĐGck',
+        'ĐTBmhk',
+        'Nhận xét',
+      ];
   const rows = students.map((st, idx) => [
     idx + 1,
     st.studentCode,
@@ -913,8 +1074,13 @@ export function downloadGradebookTemplateExcel(
     '',
     '',
   ]);
+  const subjectTitle =
+    subject.id === 'gddp' ? 'NỘI DUNG GIÁO DỤC CỦA ĐỊA PHƯƠNG' : subject.name.toUpperCase();
   const ws = XLSX.utils.aoa_to_sheet([
-    [`MẪU SỔ ĐIỂM CHI TIẾT - MÔN ${subject.name.toUpperCase()} - LỚP ${classInfo.name} - ${semText}`],
+    ['SỞ GIÁO DỤC VÀ ĐÀO TẠO AN GIANG'],
+    ['TRƯỜNG THPT QUỐC THÁI'],
+    [`BẢNG ĐIỂM CHI TIẾT - MÔN ${subjectTitle} - ${semester === 'year' ? 'CẢ NĂM' : `HỌC KỲ ${semester}`} - NĂM HỌC ${classInfo.academicYear}`],
+    [`Khối ${classInfo.grade || 11} - Lớp ${classInfo.name}${!subject.isScored ? ' (Nhập Đ hoặc CĐ cho TX1-TX5, ĐĐGgk, ĐĐGck, ĐTBmhk)' : ''}`],
     [],
     headers,
     ...rows,

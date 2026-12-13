@@ -1,5 +1,13 @@
 import * as XLSX from 'xlsx';
-import { Student, SubjectItem, SubjectScore, ClassInfo, StudentSubjectSummary } from '../types';
+import {
+  Student,
+  SubjectItem,
+  SubjectScore,
+  ClassInfo,
+  StudentSubjectSummary,
+  QualitativeGrade,
+  GradeCellValue,
+} from '../types';
 
 export const GRADEBOOK_SUBJECTS: SubjectItem[] = [
   { id: 'toan', name: 'Toán học', code: 'TOAN', teacherName: 'Võ Văn Triết', authorizedTeachersCount: 0, grade: 11, isScored: true, txCount: 5 },
@@ -15,8 +23,8 @@ export const GRADEBOOK_SUBJECTS: SubjectItem[] = [
   { id: 'cn', name: 'Công nghệ', code: 'CN', teacherName: 'Đoàn Văn Tới', authorizedTeachersCount: 0, grade: 11, isScored: true, txCount: 5 },
   { id: 'gdtc', name: 'Giáo dục thể chất', code: 'GDTC', teacherName: 'Nguyễn Đức Thắng', authorizedTeachersCount: 0, grade: 11, isScored: false, txCount: 4 },
   { id: 'gdqp', name: 'Giáo dục quốc phòng và an ninh', code: 'GDQP', teacherName: 'Trần Thanh Sơn', authorizedTeachersCount: 0, grade: 11, isScored: true, txCount: 4 },
-  { id: 'hdtn', name: 'Hoạt động trải nghiệm, hướng nghiệp', code: 'HDTN', teacherName: 'Võ Văn Triết (GVCN)', authorizedTeachersCount: 0, grade: 11, isScored: false, txCount: 4 },
-  { id: 'gddp', name: 'Giáo dục địa phương', code: 'GDDP', teacherName: 'Lâm Văn Hiền', authorizedTeachersCount: 0, grade: 11, isScored: true, txCount: 4 },
+  { id: 'hdtn', name: 'Hoạt động trải nghiệm, hướng nghiệp', code: 'HDTN', teacherName: 'Võ Văn Triết (GVCN)', authorizedTeachersCount: 0, grade: 11, isScored: false, txCount: 5 },
+  { id: 'gddp', name: 'Giáo dục địa phương', code: 'GDDP', teacherName: 'Lâm Văn Hiền', authorizedTeachersCount: 0, grade: 11, isScored: false, txCount: 5 },
 ];
 
 // Initial screenshot data specifically matching Lớp 11A2 - Toán học - Học kỳ 1
@@ -73,18 +81,105 @@ export class GradebookService {
     return `${this.STORAGE_PREFIX}_${classId || 'cls-11a2'}_hk${semester}_${subjectId}`;
   }
 
+  // Parse qualitative grade ('Đ' | 'CĐ') for non-scored subjects (GDTC, GDĐP, HĐTN)
+  static parseQualitativeGrade(raw: unknown): QualitativeGrade | null {
+    if (raw === null || raw === undefined) return null;
+    const norm = String(raw)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[đĐ]/g, 'd')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+    if (!norm) return null;
+    if (
+      norm === 'cd' ||
+      norm === 'chuadat' ||
+      norm === 'kd' ||
+      norm === 'kdat' ||
+      norm === 'khongdat'
+    ) {
+      return 'CĐ';
+    }
+    if (norm === 'd' || norm === 'dat') {
+      return 'Đ';
+    }
+    return null;
+  }
+
+  static formatQualitativeLabel(val: unknown): string {
+    const parsed = this.parseQualitativeGrade(val);
+    if (parsed === 'Đ') return 'Đạt';
+    if (parsed === 'CĐ') return 'Chưa đạt';
+    return '';
+  }
+
+  // Semester qualitative result according to Circular 22/2021/TT-BGDĐT (Điều 9):
+  // Only finalized once ĐĐGck is recorded; 'Đ' if all recorded assessments are 'Đ', else 'CĐ'.
+  static calculateRemarkResultHK(score: Partial<SubjectScore>): QualitativeGrade | null {
+    const ckVal = this.parseQualitativeGrade(score.ck);
+    if (!ckVal) return null;
+    const allVals = [
+      score.tx1,
+      score.tx2,
+      score.tx3,
+      score.tx4,
+      score.tx5,
+      score.gk,
+      score.ck,
+    ]
+      .map((v) => this.parseQualitativeGrade(v))
+      .filter((v): v is QualitativeGrade => v !== null);
+    if (allVals.length === 0) return null;
+    return allVals.includes('CĐ') ? 'CĐ' : 'Đ';
+  }
+
+  // Preview qualitative result (even before ĐĐGck is recorded)
+  static calculatePreviewRemarkResultHK(score: Partial<SubjectScore>): QualitativeGrade | null {
+    const allVals = [
+      score.tx1,
+      score.tx2,
+      score.tx3,
+      score.tx4,
+      score.tx5,
+      score.gk,
+      score.ck,
+    ]
+      .map((v) => this.parseQualitativeGrade(v))
+      .filter((v): v is QualitativeGrade => v !== null);
+    if (allVals.length === 0) return null;
+    return allVals.includes('CĐ') ? 'CĐ' : 'Đ';
+  }
+
+  // Whole-year qualitative result according to Circular 22/2021/TT-BGDĐT:
+  // Kết quả cả năm của môn đánh giá bằng nhận xét dựa theo kết quả Học kỳ 2 (tạm dùng HK1 nếu chưa có HK2).
+  static calculateYearRemark(
+    hk1: GradeCellValue | undefined,
+    hk2: GradeCellValue | undefined
+  ): QualitativeGrade | null {
+    const q2 = this.parseQualitativeGrade(hk2);
+    if (q2) return q2;
+    const q1 = this.parseQualitativeGrade(hk1);
+    if (q1) return q1;
+    return null;
+  }
+
   // Calculate ĐTBmcn (Whole year average) according to Circular 22/2021/TT-BGDĐT
   // Formula: (ĐTBmhk1 + 2 * ĐTBmhk2) / 3
-  static calculateYearTBM(hk1Avg: number | null, hk2Avg: number | null): number | null {
-    if (hk1Avg === null && hk2Avg === null) return null;
-    if (hk1Avg !== null && hk2Avg === null) {
+  static calculateYearTBM(
+    hk1Avg: GradeCellValue | undefined,
+    hk2Avg: GradeCellValue | undefined
+  ): number | null {
+    const n1 = typeof hk1Avg === 'number' && !isNaN(hk1Avg) ? hk1Avg : null;
+    const n2 = typeof hk2Avg === 'number' && !isNaN(hk2Avg) ? hk2Avg : null;
+    if (n1 === null && n2 === null) return null;
+    if (n1 !== null && n2 === null) {
       // Temporary preview when only HK1 is recorded
-      return hk1Avg;
+      return n1;
     }
-    if (hk1Avg === null && hk2Avg !== null) {
-      return hk2Avg;
+    if (n1 === null && n2 !== null) {
+      return n2;
     }
-    const val = ((hk1Avg! + 2 * hk2Avg!) / 3);
+    const val = (n1! + 2 * n2!) / 3;
     return Math.round(val * 10) / 10;
   }
 
@@ -102,10 +197,10 @@ export class GradebookService {
   // Calculate ĐTBmhk according to Circular 22/2021/TT-BGDĐT
   static calculateTBMHK(score: Partial<SubjectScore>, isSubjectScored: boolean = true): number | null {
     if (!isSubjectScored) return null;
-    
+
     // As noted in SMAS/vnEdu screenshot:
     // "Sau khi có điểm thi học kỳ hệ thống mới tính Điểm TBMhk của môn học."
-    if (score.ck === undefined || score.ck === null) {
+    if (typeof score.ck !== 'number' || isNaN(score.ck)) {
       return null;
     }
 
@@ -214,9 +309,72 @@ export class GradebookService {
         const s2 = hk2Scores.find((s) => s.studentId === st.id || s.studentCode === st.studentCode);
         const storedItem = storedYearScores.find((s) => s.studentId === st.id || s.studentCode === st.studentCode);
 
-        const avgHK1 = s1?.avgScore ?? (s1 ? this.calculatePreviewTBM(s1) : null) ?? storedItem?.avgHK1 ?? null;
-        const avgHK2 = s2?.avgScore ?? (s2 ? this.calculatePreviewTBM(s2) : null) ?? storedItem?.avgHK2 ?? null;
-        const avgYear = this.calculateYearTBM(avgHK1, avgHK2) ?? storedItem?.avgYear ?? null;
+        if (!targetSubject.isScored) {
+          const hk1Res =
+            this.parseQualitativeGrade(s1?.avgScore) ??
+            (s1 ? this.calculatePreviewRemarkResultHK(s1) : null) ??
+            this.parseQualitativeGrade(storedItem?.avgHK1) ??
+            null;
+          const hk2Res =
+            this.parseQualitativeGrade(s2?.avgScore) ??
+            (s2 ? this.calculatePreviewRemarkResultHK(s2) : null) ??
+            this.parseQualitativeGrade(storedItem?.avgHK2) ??
+            null;
+          const yearRes =
+            this.calculateYearRemark(hk1Res, hk2Res) ??
+            this.parseQualitativeGrade(storedItem?.avgYear) ??
+            null;
+
+          return {
+            id: `${classId}_year_${subjectId}_${st.id}`,
+            studentId: st.id,
+            studentCode: st.studentCode,
+            fullName: st.fullName,
+            dob: st.dob,
+            classId,
+            subjectId: targetSubject.id,
+            subjectName: targetSubject.name,
+            semester: 'year' as const,
+            academicYear: classInfo?.academicYear || '2026 - 2027',
+            tx1: null,
+            tx2: null,
+            tx3: null,
+            tx4: null,
+            tx5: null,
+            gk: null,
+            ck: null,
+            avgHK1: hk1Res,
+            avgHK2: hk2Res,
+            avgYear: yearRes,
+            avgScore: yearRes,
+            comment:
+              storedItem?.comment ||
+              (yearRes === 'Đ'
+                ? 'Đạt yêu cầu môn học cả năm'
+                : yearRes === 'CĐ'
+                ? 'Chưa đạt yêu cầu môn học, cần rèn luyện thêm'
+                : ''),
+            isLocked: storedItem?.isLocked || false,
+            isNotifiedParent: storedItem?.isNotifiedParent || false,
+            updatedAt: storedItem?.updatedAt || new Date().toISOString(),
+            updatedBy: targetSubject.teacherName,
+          };
+        }
+
+        const avgHK1 =
+          (typeof s1?.avgScore === 'number' ? s1.avgScore : null) ??
+          (s1 ? this.calculatePreviewTBM(s1) : null) ??
+          (typeof storedItem?.avgHK1 === 'number' ? storedItem.avgHK1 : null) ??
+          null;
+        const avgHK2 =
+          (typeof s2?.avgScore === 'number' ? s2.avgScore : null) ??
+          (s2 ? this.calculatePreviewTBM(s2) : null) ??
+          (typeof storedItem?.avgHK2 === 'number' ? storedItem.avgHK2 : null) ??
+          null;
+        const avgYear =
+          this.calculateYearTBM(avgHK1, avgHK2) ??
+          (typeof storedItem?.avgYear === 'number' ? storedItem.avgYear : null) ??
+          null;
 
         return {
           id: `${classId}_year_${subjectId}_${st.id}`,
@@ -240,7 +398,17 @@ export class GradebookService {
           avgHK2,
           avgYear,
           avgScore: avgYear,
-          comment: storedItem?.comment || (avgYear !== null && avgYear >= 8.0 ? 'Hoàn thành xuất sắc chương trình năm học' : avgYear !== null && avgYear >= 6.5 ? 'Hoàn thành tốt chương trình' : avgYear !== null && avgYear >= 5.0 ? 'Đạt yêu cầu chương trình' : 'Cần rèn luyện thêm'),
+          comment:
+            storedItem?.comment ||
+            (avgYear !== null && avgYear >= 8.0
+              ? 'Hoàn thành xuất sắc chương trình năm học'
+              : avgYear !== null && avgYear >= 6.5
+              ? 'Hoàn thành tốt chương trình'
+              : avgYear !== null && avgYear >= 5.0
+              ? 'Đạt yêu cầu chương trình'
+              : avgYear !== null
+              ? 'Cần rèn luyện thêm'
+              : ''),
           isLocked: storedItem?.isLocked || false,
           isNotifiedParent: storedItem?.isNotifiedParent || false,
           updatedAt: storedItem?.updatedAt || new Date().toISOString(),
@@ -258,6 +426,26 @@ export class GradebookService {
           return students.map((st) => {
             const found = parsed.find((p) => p.studentId === st.id || p.studentCode === st.studentCode);
             if (found) {
+              if (!targetSubject.isScored) {
+                const sanitized: SubjectScore = {
+                  ...found,
+                  fullName: st.fullName,
+                  studentCode: st.studentCode,
+                  dob: st.dob,
+                  tx1: this.parseQualitativeGrade(found.tx1),
+                  tx2: this.parseQualitativeGrade(found.tx2),
+                  tx3: this.parseQualitativeGrade(found.tx3),
+                  tx4: this.parseQualitativeGrade(found.tx4),
+                  tx5: this.parseQualitativeGrade(found.tx5),
+                  gk: this.parseQualitativeGrade(found.gk),
+                  ck: this.parseQualitativeGrade(found.ck),
+                };
+                sanitized.avgScore =
+                  this.calculateRemarkResultHK(sanitized) ??
+                  this.parseQualitativeGrade(found.avgScore) ??
+                  null;
+                return sanitized;
+              }
               return {
                 ...found,
                 fullName: st.fullName,
@@ -408,13 +596,28 @@ export class GradebookService {
   static applyQuickRemarks(
     scores: SubjectScore[],
     type: 'classification' | 'range',
-    overrideExisting: boolean = false
+    overrideExisting: boolean = false,
+    isSubjectScored: boolean = true
   ): SubjectScore[] {
     return scores.map((s) => {
       if (s.comment && !overrideExisting) return s;
 
+      if (!isSubjectScored) {
+        const res =
+          this.parseQualitativeGrade(s.avgScore) ??
+          this.calculatePreviewRemarkResultHK(s) ??
+          this.parseQualitativeGrade(s.avgYear);
+        const comment =
+          res === 'CĐ'
+            ? 'Chưa đạt yêu cầu môn học, cần tích cực tham gia và rèn luyện thêm.'
+            : 'Tham gia đầy đủ, hoàn thành tốt các nội dung yêu cầu của môn học.';
+        return { ...s, comment };
+      }
+
       const previewAvg = this.calculatePreviewTBM(s);
-      const repScore = previewAvg ?? s.tx2 ?? s.tx1 ?? 7.0;
+      const tx2Num = typeof s.tx2 === 'number' ? s.tx2 : null;
+      const tx1Num = typeof s.tx1 === 'number' ? s.tx1 : null;
+      const repScore = previewAvg ?? tx2Num ?? tx1Num ?? 7.0;
 
       let comment = '';
       if (type === 'classification') {
@@ -459,12 +662,22 @@ export class GradebookService {
     const wb = XLSX.utils.book_new();
     const semLabel = semester === 'year' ? 'Cả năm' : `Học kỳ ${semester}`;
 
-    const titleRow = [`SỔ ĐIỂM CHI TIẾT - LỚP ${classInfo.name} - NĂM HỌC ${classInfo.academicYear}`];
+    const subjectOfficialTitle =
+      subject.id === 'gddp' ? 'NỘI DUNG GIÁO DỤC CỦA ĐỊA PHƯƠNG' : subject.name.toUpperCase();
+    const semUpper = semester === 'year' ? 'CẢ NĂM' : `HỌC KỲ ${semester}`;
+
+    const deptRow = ['SỞ GIÁO DỤC VÀ ĐÀO TẠO AN GIANG'];
+    const schoolRow = ['TRƯỜNG THPT QUỐC THÁI'];
+    const titleRow = [
+      `BẢNG ĐIỂM CHI TIẾT - MÔN ${subjectOfficialTitle} - ${semUpper} - NĂM HỌC ${classInfo.academicYear}`,
+    ];
     const subTitleRow = [
-      `Môn học: ${subject.name} - ${semLabel} | Giáo viên dạy: ${subject.teacherName} | Sĩ số: ${scores.length} học sinh`,
+      `Khối ${classInfo.grade || 11} - Lớp ${classInfo.name} | Giáo viên dạy: ${subject.teacherName} | Sĩ số: ${scores.length} học sinh`,
     ];
     const noteRow = [
-      `(Ghi chú: Sau khi có điểm thi học kỳ hệ thống mới tính Điểm TBMhk của môn học. Giáo viên giảng dạy chỉ có thể sửa các con điểm chưa bị khóa)`,
+      subject.isScored
+        ? `(Ghi chú: Sau khi có điểm thi học kỳ hệ thống mới tính Điểm TBMhk của môn học. Giáo viên giảng dạy chỉ có thể sửa các con điểm chưa bị khóa)`
+        : `(Ghi chú: Môn đánh giá bằng nhận xét theo TT22 — ký hiệu Đ: Đạt, CĐ: Chưa đạt cho các cột ĐĐGtx, ĐĐGgk, ĐĐGck, ĐTBmhk)`,
     ];
 
     let headers: string[];
@@ -476,9 +689,9 @@ export class GradebookService {
         'Mã HS',
         'Họ và tên',
         'Ngày sinh',
-        'ĐTB HK1',
-        'ĐTB HK2',
-        'ĐTB Cả năm',
+        subject.isScored ? 'ĐTB HK1' : 'KQ HK1',
+        subject.isScored ? 'ĐTB HK2' : 'KQ HK2',
+        subject.isScored ? 'ĐTB Cả năm' : 'KQ Cả năm',
         'Nhận xét cả năm',
         'Liên lạc',
       ];
@@ -489,7 +702,11 @@ export class GradebookService {
         this.formatDateVN(s.dob),
         s.avgHK1 !== null && s.avgHK1 !== undefined ? s.avgHK1 : '',
         s.avgHK2 !== null && s.avgHK2 !== undefined ? s.avgHK2 : '',
-        s.avgYear !== null && s.avgYear !== undefined ? s.avgYear : s.avgScore !== null && s.avgScore !== undefined ? s.avgScore : '',
+        s.avgYear !== null && s.avgYear !== undefined
+          ? s.avgYear
+          : s.avgScore !== null && s.avgScore !== undefined
+          ? s.avgScore
+          : '',
         s.comment || '',
         s.isNotifiedParent ? 'Đã gửi' : 'Chưa gửi',
       ]);
@@ -504,8 +721,8 @@ export class GradebookService {
         'TX3',
         'TX4',
         'TX5',
-        'ĐĐGgk (Hệ số 2)',
-        'ĐĐGck (Hệ số 3)',
+        subject.isScored ? 'ĐĐGgk (Hệ số 2)' : 'ĐĐGgk',
+        subject.isScored ? 'ĐĐGck (Hệ số 3)' : 'ĐĐGck',
         'ĐTBmhk',
         'Nhận xét',
         'Liên lạc',
@@ -528,13 +745,39 @@ export class GradebookService {
       ]);
     }
 
+    const summaryRows: (string | number)[][] = [];
+    if (!subject.isScored) {
+      let passCount = 0;
+      let failCount = 0;
+      scores.forEach((s) => {
+        const res =
+          semester === 'year'
+            ? this.parseQualitativeGrade(s.avgYear ?? s.avgScore)
+            : this.parseQualitativeGrade(s.avgScore) ?? this.calculatePreviewRemarkResultHK(s);
+        if (res === 'Đ') passCount++;
+        else if (res === 'CĐ') failCount++;
+      });
+      const total = scores.length;
+      const passPct = total > 0 ? `${Math.round((passCount / total) * 1000) / 10}%` : '0%';
+      const failPct = total > 0 ? `${Math.round((failCount / total) * 1000) / 10}%` : '0%';
+      summaryRows.push(
+        [],
+        ['', '', `THỐNG KÊ ${semUpper}`],
+        ['', 'Số học sinh đạt', 'Đạt', passCount, '-', passPct],
+        ['', 'Số lượng - Tỉ lệ (%)', 'Chưa đạt', failCount, '-', failPct]
+      );
+    }
+
     const wsData = [
+      deptRow,
+      schoolRow,
       titleRow,
       subTitleRow,
       noteRow,
       [], // blank row
       headers,
       ...dataRows,
+      ...summaryRows,
     ];
 
     const ws = XLSX.utils.aoa_to_sheet(wsData);
@@ -551,7 +794,7 @@ export class GradebookService {
       { wch: 8 },  // Col 5
       { wch: 15 }, // GK
       { wch: 15 }, // CK
-      { wch: 10 }, // ĐTB
+      { wch: 12 }, // ĐTB / KQ
       { wch: 38 }, // Nhận xét
       { wch: 10 }, // Liên lạc
     ];
@@ -588,7 +831,8 @@ export class GradebookService {
         );
 
         if (subj.isScored) {
-          const avg = studentRow?.avgScore ?? (studentRow ? this.calculatePreviewTBM(studentRow) : null);
+          const rawAvg = typeof studentRow?.avgScore === 'number' ? studentRow.avgScore : null;
+          const avg = rawAvg ?? (studentRow ? this.calculatePreviewTBM(studentRow) : null);
           subjectAverages[subj.id] = avg;
           if (avg !== null && !isNaN(avg)) {
             totalScoredPoints += avg;
@@ -596,9 +840,21 @@ export class GradebookService {
             scoredAveragesList.push(avg);
           }
         } else {
-          // Subject evaluated by remarks (GDTC, HDTN)
-          const isPassed = !studentRow?.comment?.toLowerCase().includes('chưa đạt');
-          subjectRemarks[subj.id] = isPassed ? 'Đạt' : 'Chưa đạt';
+          // Subject evaluated by remarks (GDTC, GDĐP, HĐTN)
+          const qVal =
+            this.parseQualitativeGrade(studentRow?.avgScore) ??
+            this.parseQualitativeGrade(studentRow?.avgYear) ??
+            (studentRow ? this.calculatePreviewRemarkResultHK(studentRow) : null) ??
+            this.parseQualitativeGrade(studentRow?.comment);
+          if (qVal === 'CĐ') {
+            subjectRemarks[subj.id] = 'Chưa đạt';
+          } else if (qVal === 'Đ') {
+            subjectRemarks[subj.id] = 'Đạt';
+          } else if (studentRow?.comment?.toLowerCase().includes('chưa đạt')) {
+            subjectRemarks[subj.id] = 'Chưa đạt';
+          } else {
+            subjectRemarks[subj.id] = '';
+          }
         }
       });
 
@@ -614,8 +870,8 @@ export class GradebookService {
         const countGte65 = scoredAveragesList.filter((s) => s >= 6.5).length;
         const countGte50 = scoredAveragesList.filter((s) => s >= 5.0).length;
         const countLt35 = scoredAveragesList.filter((s) => s < 3.5).length;
-        const allRemarksPassed = Object.values(subjectRemarks).every((r) => r === 'Đạt');
         const notPassedRemarksCount = Object.values(subjectRemarks).filter((r) => r === 'Chưa đạt').length;
+        const allRemarksPassed = notPassedRemarksCount === 0;
 
         if (allRemarksPassed && scoredAveragesList.every((s) => s >= 6.5) && countGte8 >= 6) {
           academicRank = 'Tốt';
@@ -706,7 +962,7 @@ export class GradebookService {
           const val = st.subjectAverages[subj.id];
           return val !== null && val !== undefined ? val : '';
         }
-        return st.subjectRemarks[subj.id] || 'Đạt';
+        return st.subjectRemarks[subj.id] || '';
       }),
       st.overallAvg !== null && st.overallAvg !== undefined ? st.overallAvg : '',
       st.academicRank,
