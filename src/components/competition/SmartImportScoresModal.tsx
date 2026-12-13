@@ -6,6 +6,8 @@ import {
   ParsedScoreDraft,
   ParsedScoreKind,
   compressImageForAI,
+  extractAcademicGrade,
+  extractTextFromWordFile,
   findBestStudentMatch,
   parsePastedScoreList,
 } from '../../utils/smartScoreParser';
@@ -22,6 +24,7 @@ import {
   Plus,
   Loader2,
   Image as ImageIcon,
+  FileText,
   Save,
   UserCheck,
   RefreshCw,
@@ -65,8 +68,11 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
   const [imageMimeType, setImageMimeType] = useState<string>('image/jpeg');
   const [isDragging, setIsDragging] = useState(false);
 
-  // Paste state
+  // Paste & Word file state
   const [rawText, setRawText] = useState<string>('');
+  const [uploadedWordFileName, setUploadedWordFileName] = useState<string | null>(null);
+  const [isReadingWord, setIsReadingWord] = useState(false);
+  const [isDraggingWord, setIsDraggingWord] = useState(false);
 
   // Processing & Review state
   const [isParsing, setIsParsing] = useState(false);
@@ -77,6 +83,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
+  const wordFileInputRef = useRef<HTMLInputElement>(null);
 
   const classStudents = useMemo(() => {
     const list = students && students.length > 0 ? students : allStudents || [];
@@ -152,6 +159,66 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
     }
   };
 
+  const handleWordFileSelected = async (file: File) => {
+    setErrorMessage(null);
+    setInfoMessage(null);
+
+    const lowerName = (file.name || '').toLowerCase();
+    if (!lowerName.endsWith('.docx') && !lowerName.endsWith('.doc') && !lowerName.endsWith('.txt')) {
+      setErrorMessage('Vui lòng chọn tệp Word (.docx, .doc) hoặc tệp văn bản (.txt).');
+      return;
+    }
+
+    setIsReadingWord(true);
+    try {
+      const extractedText = await extractTextFromWordFile(file);
+      setRawText(extractedText);
+      setUploadedWordFileName(file.name);
+
+      // Automatically parse right away so the review table opens immediately
+      const parsed = parsePastedScoreList(extractedText, classStudents, {
+        defaultKind,
+        defaultDate,
+        defaultSession,
+        defaultPoints,
+        defaultReason,
+      });
+
+      if (parsed.length > 0) {
+        setDrafts(parsed);
+        const matchedCount = parsed.filter((d) => Boolean(d.matchedStudentId)).length;
+        setInfoMessage(
+          `Đã đọc file Word "${file.name}" và tự động tách ${parsed.length} dòng (khớp ${matchedCount}/${parsed.length} học sinh lớp ${classInfo?.name || '11A2'}). Vui lòng rà soát trước khi lưu.`
+        );
+      } else {
+        setInfoMessage(
+          `Đã tải nội dung từ file "${file.name}" vào khung văn bản. Bạn có thể bấm "Phân Tích Thông Minh (AI)" nếu file có định dạng tự do.`
+        );
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Không thể đọc tệp Word đã chọn.');
+    } finally {
+      setIsReadingWord(false);
+    }
+  };
+
+  const handleWordInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      await handleWordFileSelected(file);
+    }
+    e.target.value = '';
+  };
+
+  const handleWordDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingWord(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      await handleWordFileSelected(file);
+    }
+  };
+
   const mapServerItemsToDrafts = (serverItems: any[]): ParsedScoreDraft[] => {
     return serverItems.map((it, idx) => {
       const match = findBestStudentMatch(
@@ -160,27 +227,49 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
         String(it.matchedStudentId || '')
       );
       const rawKind = String(it.kind || '').toLowerCase().trim();
-      const kind: ParsedScoreKind =
+      const combinedText = `${it.titleOrType || ''} ${it.content || ''}`;
+      let kind: ParsedScoreKind =
         rawKind === 'absent_excused'
           ? 'absent_excused'
           : rawKind === 'absent_unexcused'
           ? 'absent_unexcused'
+          : rawKind === 'neutral'
+          ? 'neutral'
           : rawKind === 'achievement'
           ? 'achievement'
           : 'violation';
 
-      const pts =
-        kind === 'absent_excused'
+      let pts =
+        kind === 'absent_excused' || kind === 'neutral'
           ? 0
           : kind === 'absent_unexcused'
           ? 10
           : Math.max(1, Math.min(100, Math.round(Math.abs(Number(it.points) || defaultPoints || 2))));
+
+      // Client-side Decision 88 safeguard for academic grades (8-10 => +2đ, 5-7 => 0đ neutral, <5 => -3đ)
+      if (kind !== 'absent_excused' && kind !== 'absent_unexcused') {
+        const academicGrade = extractAcademicGrade(combinedText);
+        if (academicGrade !== null) {
+          if (academicGrade >= 8) {
+            kind = 'achievement';
+            pts = 2;
+          } else if (academicGrade >= 5) {
+            kind = 'neutral';
+            pts = 0;
+          } else {
+            kind = 'violation';
+            pts = 3;
+          }
+        }
+      }
 
       const fallbackReason =
         kind === 'absent_excused'
           ? 'Vắng học có phép'
           : kind === 'absent_unexcused'
           ? 'Vắng học không phép'
+          : kind === 'neutral'
+          ? 'Không thuộc diện cộng/trừ theo QĐ 88'
           : kind === 'achievement'
           ? 'Khen thưởng học tập / nề nếp'
           : 'Vi phạm nề nếp';
@@ -191,7 +280,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
 
       return {
         id: `ai-draft-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-        selected: true,
+        selected: kind !== 'neutral',
         kind,
         rawStudentName: String(it.rawStudentName || match.student?.fullName || '').trim(),
         matchedStudentId: match.student?.id || '',
@@ -350,7 +439,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
 
   const handleChangeDraftKind = (row: ParsedScoreDraft, nextKind: ParsedScoreKind) => {
     const nextPoints =
-      nextKind === 'absent_excused'
+      nextKind === 'absent_excused' || nextKind === 'neutral'
         ? 0
         : nextKind === 'absent_unexcused'
         ? 10
@@ -366,6 +455,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
       'Vắng học không phép',
       'Vắng có phép',
       'Vắng không phép',
+      'Không thuộc diện cộng/trừ theo QĐ 88',
     ]);
     const shouldReplaceReason = genericReasons.has(row.content.trim());
     const nextReason = shouldReplaceReason
@@ -373,6 +463,8 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
         ? 'Vắng học có phép'
         : nextKind === 'absent_unexcused'
         ? 'Vắng học không phép'
+        : nextKind === 'neutral'
+        ? 'Không thuộc diện cộng/trừ theo QĐ 88'
         : nextKind === 'achievement'
         ? 'Khen thưởng học tập / nề nếp'
         : 'Vi phạm nề nếp'
@@ -380,6 +472,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
 
     updateDraft(row.id, {
       kind: nextKind,
+      selected: nextKind === 'neutral' ? false : true,
       points: nextPoints,
       session: row.session || defaultSession,
       content: nextReason,
@@ -392,7 +485,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
       prev.map((d) => {
         const nextKind: ParsedScoreKind = defaultKind === 'auto' ? d.kind : defaultKind;
         const nextPoints =
-          nextKind === 'absent_excused'
+          nextKind === 'absent_excused' || nextKind === 'neutral'
             ? 0
             : nextKind === 'absent_unexcused'
             ? 10
@@ -402,6 +495,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
           date: defaultDate || d.date,
           session: defaultSession,
           kind: nextKind,
+          selected: nextKind === 'neutral' ? false : d.selected,
           points: nextPoints,
           content: defaultReason.trim() ? defaultReason.trim() : d.content,
           titleOrType: defaultReason.trim() ? defaultReason.trim().slice(0, 80) : d.titleOrType,
@@ -411,13 +505,14 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
     setInfoMessage('Đã áp dụng các thông số mặc định cho toàn bộ danh sách xem trước.');
   };
 
-  const selectedDrafts = drafts.filter((d) => d.selected);
+  const selectedDrafts = drafts.filter((d) => d.selected && d.kind !== 'neutral');
   const validSelectedDrafts = selectedDrafts.filter((d) => Boolean(d.matchedStudentId));
   const unmatchedSelectedCount = selectedDrafts.length - validSelectedDrafts.length;
   const violationsCount = validSelectedDrafts.filter((d) => d.kind === 'violation').length;
   const achievementsCount = validSelectedDrafts.filter((d) => d.kind === 'achievement').length;
   const excusedCount = validSelectedDrafts.filter((d) => d.kind === 'absent_excused').length;
   const unexcusedCount = validSelectedDrafts.filter((d) => d.kind === 'absent_unexcused').length;
+  const neutralCount = drafts.filter((d) => d.kind === 'neutral').length;
 
   const handleSaveAll = async () => {
     setErrorMessage(null);
@@ -462,6 +557,8 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
         const effectiveDate = item.date || defaultDate || new Date().toISOString().split('T')[0];
         const effectiveSession: AttendanceSession = item.session || defaultSession || 'morning';
         const detail = item.content.trim() || item.titleOrType.trim();
+
+        if (item.kind === 'neutral') continue;
 
         if (item.kind === 'absent_excused' || item.kind === 'absent_unexcused') {
           // Tự động điểm danh vào cột Điểm danh:
@@ -550,6 +647,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
 
       setDrafts([]);
       setRawText('');
+      setUploadedWordFileName(null);
       setImagePreviewUrl(null);
       setImageBase64(null);
       onClose();
@@ -620,14 +718,14 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
               }`}
             >
               <ClipboardPaste className="w-4 h-4" />
-              <span>Dán Danh Sách</span>
+              <span>Dán DS / File Word</span>
             </button>
           </div>
 
           <span className="text-[11px] text-slate-500 font-medium">
             {mode === 'image'
               ? 'Hỗ trợ chụp sổ viết tay, bảng in, ảnh chụp Zalo/Excel hoặc bấm Ctrl+V dán ảnh'
-              : 'Dán từ Zalo, Excel, Word — phân tích nhanh tức thì hoặc dùng AI cho đoạn văn dài'}
+              : 'Tải trực tiếp file Word (.docx) hoặc dán từ Zalo, Excel — phân tích chuẩn QĐ 88 tức thì'}
           </span>
         </div>
 
@@ -704,6 +802,16 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                 className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-xs font-medium text-slate-800 focus:outline-none focus:border-[#0B5ED7]"
               />
             </div>
+          </div>
+
+          {/* Decision 88 quick rule strip */}
+          <div className="px-3.5 py-2 rounded-xl bg-blue-50/70 border border-blue-200/80 text-[11px] text-blue-900 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-extrabold text-[#0B5ED7]">Quyết định 88/QĐ-THPTQT:</span>
+            <span>Điểm 8–10 môn học: <strong className="text-emerald-700">+2đ</strong></span>
+            <span>• Điểm 5–7: <strong className="text-slate-600">0đ (không cộng/trừ)</strong></span>
+            <span>• Dưới 5đ / không thuộc bài: <strong className="text-rose-700">-3đ</strong></span>
+            <span>• Vắng CP: <strong className="text-sky-700">0đ</strong></span>
+            <span>• Vắng KP: <strong className="text-orange-700">-10đ</strong></span>
           </div>
 
           {/* Input Section: Image Scan OR Paste List */}
@@ -838,15 +946,78 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
             </div>
           ) : (
             <div className="space-y-3">
+              {/* Word File Upload Strip */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDraggingWord(true);
+                }}
+                onDragLeave={() => setIsDraggingWord(false)}
+                onDrop={handleWordDrop}
+                className={`p-3.5 rounded-2xl border-2 border-dashed transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  isDraggingWord
+                    ? 'border-[#0B5ED7] bg-blue-50/80'
+                    : 'border-blue-200 bg-blue-50/40 hover:border-blue-400'
+                }`}
+              >
+                <input
+                  ref={wordFileInputRef}
+                  type="file"
+                  accept=".docx,.doc,.txt,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,text/plain"
+                  onChange={handleWordInputChange}
+                  className="hidden"
+                />
+
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-blue-100 text-[#0B5ED7] flex items-center justify-center shrink-0">
+                    <FileText className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-800 truncate">
+                      {uploadedWordFileName
+                        ? `Đã tải file: ${uploadedWordFileName}`
+                        : 'Tải lên file Word (.docx) chứa danh sách điểm, vi phạm hoặc vắng'}
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Hỗ trợ cả văn bản từng dòng và bảng (Table) trong Word • Có thể kéo thả file vào đây
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => wordFileInputRef.current?.click()}
+                    disabled={isReadingWord || isParsing}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-blue-50 border border-blue-300 text-[#0B5ED7] font-bold text-xs shadow-2xs transition-all active:scale-95 cursor-pointer disabled:opacity-50"
+                  >
+                    {isReadingWord ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Đang đọc file...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{uploadedWordFileName ? 'Chọn file Word khác' : 'Tải File Word (.docx)'}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-xs font-bold text-slate-700">
-                    Dán danh sách học sinh vi phạm / khen thưởng (mỗi dòng 1 em hoặc dán từ Zalo/Excel):
+                    Hoặc dán trực tiếp danh sách học sinh (từ Zalo, Excel, Word):
                   </label>
                   {rawText.trim() && (
                     <button
                       type="button"
-                      onClick={() => setRawText('')}
+                      onClick={() => {
+                        setRawText('');
+                        setUploadedWordFileName(null);
+                      }}
                       className="text-[11px] font-semibold text-slate-500 hover:text-rose-600 cursor-pointer"
                     >
                       Xóa nội dung
@@ -857,7 +1028,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                   rows={6}
                   value={rawText}
                   onChange={(e) => setRawText(e.target.value)}
-                  placeholder={`Ví dụ (hỗ trợ vắng CP/KP, vi phạm, khen thưởng):\nVắng có phép: Nguyễn Văn An, Trần Thị Bình\nVắng không phép: Lê Minh Khang\n1. Phạm Gia Huy - Đi học muộn -2đ - 12/12/2026\nKhen thưởng:\n- Võ Thị Mai +5đ Phát biểu xây dựng bài tích cực`}
+                  placeholder={`Ví dụ (hỗ trợ điểm môn học QĐ 88, vắng CP/KP, vi phạm, khen thưởng):\nPhan Nguyễn Thị Chin Hee – 02/11/2026 (Thứ 2) – 8 điểm môn Toán học\nTrần Võ Vàng Anh – 03/11/2026 (Thứ 3) – Vắng có phép (buổi sáng)\n1. Phạm Gia Huy - Đi học muộn -2đ - 12/12/2026`}
                   className="w-full px-3.5 py-2.5 rounded-2xl bg-white border border-slate-300 text-xs font-medium text-slate-800 focus:outline-none focus:border-[#0B5ED7] focus:ring-2 focus:ring-blue-100 leading-relaxed"
                 />
               </div>
@@ -932,6 +1103,11 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                   <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold text-[11px]">
                     Khen thưởng: {achievementsCount}
                   </span>
+                  {neutralCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-300 text-slate-600 font-bold text-[11px]">
+                      Không cộng/trừ (0đ): {neutralCount}
+                    </span>
+                  )}
                   {unmatchedSelectedCount > 0 && (
                     <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-300 text-amber-900 font-bold text-[11px]">
                       Cần chọn tên HS: {unmatchedSelectedCount}
@@ -967,10 +1143,18 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                       <th className="p-2.5 w-9 text-center">
                         <input
                           type="checkbox"
-                          checked={drafts.length > 0 && drafts.every((d) => d.selected)}
+                          checked={
+                            drafts.some((d) => d.kind !== 'neutral') &&
+                            drafts.filter((d) => d.kind !== 'neutral').every((d) => d.selected)
+                          }
                           onChange={(e) => {
                             const checked = e.target.checked;
-                            setDrafts((prev) => prev.map((d) => ({ ...d, selected: checked })));
+                            setDrafts((prev) =>
+                              prev.map((d) => ({
+                                ...d,
+                                selected: d.kind === 'neutral' ? false : checked,
+                              }))
+                            );
                           }}
                           className="rounded border-slate-300 cursor-pointer"
                         />
@@ -985,24 +1169,31 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {drafts.map((row) => {
-                      const isUnmatched = row.selected && !row.matchedStudentId;
+                      const isNeutral = row.kind === 'neutral';
+                      const isUnmatched = row.selected && !isNeutral && !row.matchedStudentId;
                       return (
                         <tr
                           key={row.id}
                           className={`${
                             isUnmatched
                               ? 'bg-amber-50/70'
-                              : !row.selected
-                              ? 'opacity-50 bg-slate-50/60'
+                              : isNeutral || !row.selected
+                              ? 'opacity-65 bg-slate-50/70'
                               : 'hover:bg-slate-50/80'
                           }`}
                         >
                           <td className="p-2 text-center">
                             <input
                               type="checkbox"
-                              checked={row.selected}
+                              checked={isNeutral ? false : row.selected}
+                              disabled={isNeutral}
                               onChange={(e) => updateDraft(row.id, { selected: e.target.checked })}
-                              className="rounded border-slate-300 cursor-pointer"
+                              title={
+                                isNeutral
+                                  ? 'Theo QĐ 88, dòng 0đ không tính cộng/trừ nên tự bỏ qua khi lưu. Đổi Loại nếu muốn tính điểm.'
+                                  : 'Chọn lưu dòng này'
+                              }
+                              className="rounded border-slate-300 cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
                             />
                           </td>
 
@@ -1017,15 +1208,18 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                                   ? 'bg-sky-50 border-sky-300 text-sky-800'
                                   : row.kind === 'absent_unexcused'
                                   ? 'bg-orange-50 border-orange-300 text-orange-800'
+                                  : row.kind === 'neutral'
+                                  ? 'bg-slate-100 border-slate-300 text-slate-600'
                                   : row.kind === 'violation'
                                   ? 'bg-rose-50 border-rose-200 text-rose-700'
                                   : 'bg-emerald-50 border-emerald-200 text-emerald-700'
                               }`}
                             >
+                              <option value="achievement">Khen thưởng (+)</option>
+                              <option value="violation">Vi phạm (-)</option>
                               <option value="absent_excused">Vắng có phép (0đ)</option>
                               <option value="absent_unexcused">Vắng không phép (-10đ)</option>
-                              <option value="violation">Vi phạm (-)</option>
-                              <option value="achievement">Khen thưởng (+)</option>
+                              <option value="neutral">Không cộng/trừ (0đ)</option>
                             </select>
                             {(row.kind === 'absent_excused' || row.kind === 'absent_unexcused') && (
                               <div className="flex items-center gap-1">
@@ -1110,6 +1304,15 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                                 </span>
                                 <span className="text-[10px] text-slate-500 font-medium mt-0.5 whitespace-nowrap">
                                   Không trừ
+                                </span>
+                              </div>
+                            ) : row.kind === 'neutral' ? (
+                              <div className="flex flex-col items-center justify-center text-center">
+                                <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-300 text-slate-600 font-extrabold text-xs">
+                                  0đ
+                                </span>
+                                <span className="text-[10px] text-slate-500 font-medium mt-0.5 whitespace-nowrap">
+                                  Bỏ qua
                                 </span>
                               </div>
                             ) : row.kind === 'absent_unexcused' ? (

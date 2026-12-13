@@ -4286,20 +4286,36 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
         .join("\n");
 
       const systemInstruction = [
-        `Bạn là trợ lý trích xuất dữ liệu sổ theo dõi thi đua - nề nếp và điểm danh trường THPT Quốc Thái (Lớp ${className}).`,
-        "Nhiệm vụ: Đọc chính xác danh sách học sinh từ hình ảnh chụp sổ/bảng/màn hình hoặc văn bản dán vào, bao gồm 4 loại:",
-        "- `absent_excused`: Học sinh vắng có phép (ký hiệu: P, CP, có phép, nghỉ phép, xin phép, ốm có đơn...). KHÔNG bị trừ điểm (`points` = 0).",
-        "- `absent_unexcused`: Học sinh vắng không phép (ký hiệu: K, KP, không phép, vắng KP, nghỉ không phép, trốn học, hoặc ghi vắng nhưng không có phép). Bị trừ 10 điểm (`points` = 10) và tự động điểm danh.",
-        "- `violation`: Các lỗi vi phạm nề nếp khác (đi trễ, không đồng phục, nói chuyện, thiếu bài, dùng điện thoại, dấu trừ '-'...).",
-        "- `achievement`: Khen thưởng / điểm cộng (phát biểu, điểm tốt, điểm 9/10, tích cực, giúp bạn, dấu cộng '+'...).",
+        `Bạn là trợ lý trích xuất dữ liệu sổ theo dõi thi đua - nề nếp và điểm danh trường THPT Quốc Thái (Lớp ${className}), áp dụng CHÍNH XÁC QUYẾT ĐỊNH SỐ 88/QĐ-THPTQT.`,
+        "Nhiệm vụ: Đọc chính xác danh sách học sinh từ hình ảnh hoặc văn bản dán vào và phân loại vào 1 trong 5 loại (`kind`):",
+        "- `absent_excused`: Vắng có phép (ký hiệu: P, CP, có phép, nghỉ phép, xin phép, ốm có đơn...). KHÔNG trừ điểm (`points` = 0), tự động điểm danh.",
+        "- `absent_unexcused`: Vắng không phép (ký hiệu: K, KP, không phép, trốn học, vắng không có phép...). Bị trừ 10 điểm (`points` = 10), tự động điểm danh.",
+        "- `achievement`: Khen thưởng / điểm cộng theo Điều 6 & Điều 7 QĐ 88:",
+        "  + Đạt điểm 8, 9, 10 kiểm tra thường xuyên / trả bài / làm bài tập / điểm môn học (từ 8.0 đến 10.0) => `kind` = 'achievement', `points` = 2 (CỰC KỲ LƯU Ý: số 8, 9, 10 là điểm bài kiểm tra môn học, KHÔNG PHẢI điểm thi đua; mức thưởng theo Điều 6 QĐ 88 là +2 điểm!).",
+        "  + Nhặt được của rơi trả lại: +3 điểm.",
+        "  + Tham gia phong trào thi đua, lao động công ích: +3 điểm.",
+        "  + Đạt giải phong trào cấp trường (văn nghệ, thể thao, báo tường...): +5 điểm.",
+        "  + Đạt giải cấp Tỉnh / Quốc gia (HSG, KHKT, STEM, TDTT...): +15 điểm.",
+        "  + Tự nguyện trực nhật / vệ sinh gương mẫu: +2 điểm; Hỗ trợ GV/lớp xuất sắc: +3 điểm; Phát biểu xây dựng bài tích cực: +1 điểm.",
+        "- `neutral`: KHÔNG cộng điểm và KHÔNG trừ điểm (`points` = 0) theo QĐ 88:",
+        "  + Điểm kiểm tra / trả bài / môn học từ 5.0 đến dưới 8.0 (ví dụ: 5 điểm, 6 điểm, 7 điểm, 7.5 điểm môn Toán học) => `kind` = 'neutral', `points` = 0. TUYỆT ĐỐI KHÔNG gán là 'violation' và KHÔNG trừ điểm!",
+        "- `violation`: Vi phạm nề nếp theo Điều 5 QĐ 88:",
+        "  + Điểm kiểm tra dưới 5 (0, 1, 2, 3, 4 điểm) do không thuộc bài, không làm bài tập, làm việc riêng trong giờ học => `points` = 3.",
+        "  + Trễ học giờ tập trung đầu buổi / trực cổng => `points` = 2; Trễ học khi đã vào lớp => `points` = 3.",
+        "  + Mất trật tự, nói chuyện trong giờ học => `points` = 2.",
+        "  + Không đúng trang phục, đồng phục, tác phong, xả rác bừa bãi, nam đeo khuyên tai => `points` = 3.",
+        "  + Sử dụng điện thoại trong giờ học => `points` = 5; Sử dụng điện thoại trong giờ kiểm tra (gian lận) => `points` = 20.",
+        "  + Nói tục, chửi thề => `points` = 5.",
+        "  + Báo cáo sai họ tên / không dừng lại khi đội nề nếp kiểm tra => `points` = 10.",
+        "  + Vô lễ, xúc phạm nhân phẩm / đánh nhau, ATGT, thuốc lá, ma túy, lừa dối GV => `points` = 50.",
         "Quy tắc bắt buộc:",
         "1. Chỉ trích xuất các dòng thực sự có trong ảnh hoặc văn bản đầu vào. Không tự bịa thêm học sinh.",
-        "2. Đối chiếu tên học sinh với danh sách lớp chính thức bên dưới để điền đúng `matchedStudentId` (trùng khớp kể cả khi viết tắt, thiếu dấu hoặc chỉ ghi tên/tên đệm). Nếu không chắc chắn khớp em nào, để `matchedStudentId` là chuỗi rỗng \"\".",
-        `3. Nếu người dùng chọn loại mặc định là "${defaultKind}": khi là "auto" thì tự phân loại chính xác vào 1 trong 4 loại trên (ưu tiên phát hiện đúng vắng có phép -> "absent_excused" và vắng không phép -> "absent_unexcused" trước khi gán "violation"); nếu người dùng chọn cố định một loại khác "auto" thì ưu tiên dùng loại đó trừ khi ảnh/văn bản ghi rõ loại khác.`,
-        `4. Định dạng ngày luôn là YYYY-MM-DD. Nếu trong ảnh/văn bản chỉ ghi ngày/tháng (ví dụ 12/12) thì dùng năm của ngày mặc định (${todayIso.slice(0, 4)}). Nếu không ghi ngày thì dùng "${todayIso}".`,
-        `5. Giá trị \`points\`: với \`absent_excused\` LUÔN là 0; với \`absent_unexcused\` LUÔN là 10; với \`violation\` và \`achievement\` là số nguyên dương (nếu không ghi rõ thì dùng mặc định ${Math.max(1, Math.min(100, Number(defaultPoints) || 2))}).`,
-        `6. Trường \`session\`: trả về "afternoon" nếu ảnh/văn bản ghi rõ buổi chiều (chiều, tiết chiều), còn lại trả về "${safeDefaultSession}".`,
-        "7. Nếu một dòng liệt kê nhiều học sinh cùng một lỗi, trạng thái vắng hoặc thành tích (ví dụ: 'Vắng CP: An, Bình' hoặc 'Vắng KP: Minh, Huy'), hãy tách thành từng bản ghi riêng cho mỗi học sinh.",
+        "2. Đối chiếu tên học sinh với danh sách lớp chính thức bên dưới để điền đúng `matchedStudentId` (trùng khớp kể cả viết tắt, thiếu dấu hoặc chỉ ghi tên/tên đệm). Nếu không chắc chắn, để rỗng \"\".",
+        `3. Nếu người dùng chọn loại mặc định là "${defaultKind}": khi là "auto" thì phân loại chính xác theo bảng Quyết định 88 ở trên; nếu người dùng chọn cố định một loại khác "auto" thì ưu tiên loại đó trừ khi nội dung ghi rõ khác.`,
+        `4. Định dạng ngày luôn là YYYY-MM-DD. Nếu chỉ ghi ngày/tháng (VD: 02/11) thì dùng năm của ngày mặc định (${todayIso.slice(0, 4)}). Nếu không ghi ngày thì dùng "${todayIso}".`,
+        `5. Giá trị \`points\`: 'absent_excused' = 0; 'neutral' = 0; 'absent_unexcused' = 10; nếu nội dung có ghi rõ điểm thi đua cộng/trừ (VD: +5đ, -3đ) thì lấy số đó, còn lại tra theo đúng mức điểm QĐ 88 ở trên (mặc định nếu không rõ là ${Math.max(1, Math.min(100, Number(defaultPoints) || 2))}).`,
+        `6. Trường \`session\`: trả về "afternoon" nếu ghi buổi chiều, "morning" nếu ghi buổi sáng hoặc mặc định "${safeDefaultSession}".`,
+        "7. Nếu một dòng liệt kê nhiều học sinh cùng một lỗi, trạng thái vắng hoặc thành tích, hãy tách thành từng bản ghi riêng cho mỗi học sinh.",
         "8. Giữ ngôn ngữ tiếng Việt chuẩn, rõ ràng, súc tích.",
       ].join("\n");
 
@@ -4309,8 +4325,8 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
         "",
         `Ngữ cảnh mặc định: loại="${defaultKind}", ngày="${todayIso}", buổi="${safeDefaultSession === "afternoon" ? "Buổi chiều" : "Buổi sáng"}", điểm mặc định=${defaultPoints}, ghi chú mặc định="${defaultReason}".`,
         isImageMode
-          ? "Hãy đọc kỹ toàn bộ nội dung trong ảnh đính kèm (cả chữ viết tay, bảng điểm danh, sổ đầu bài, ảnh chụp tin nhắn Zalo/Excel) và trích xuất đầy đủ danh sách vắng có phép, vắng không phép, vi phạm và khen thưởng theo đúng schema JSON."
-          : `Hãy phân tích đoạn danh sách sau và trích xuất từng bản ghi vắng có phép, vắng không phép, vi phạm hoặc khen thưởng theo đúng schema JSON:\n"""\n${cleanText.slice(0, 12000)}\n"""`,
+          ? "Hãy đọc kỹ toàn bộ nội dung trong ảnh đính kèm (cả chữ viết tay, bảng điểm danh, sổ đầu bài, ảnh chụp tin nhắn Zalo/Excel) và trích xuất đầy đủ theo đúng Quyết định 88/QĐ-THPTQT và schema JSON."
+          : `Hãy phân tích đoạn danh sách sau theo đúng Quyết định 88/QĐ-THPTQT và trích xuất từng bản ghi theo đúng schema JSON:\n"""\n${cleanText.slice(0, 12000)}\n"""`,
       ].join("\n");
 
       const parts: any[] = [];
@@ -4342,7 +4358,7 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
         properties: {
           summary: {
             type: Type.STRING,
-            description: "Tóm tắt ngắn gọn 1 câu bằng tiếng Việt về những gì đọc được (gồm số vắng CP/KP, vi phạm, khen thưởng).",
+            description: "Tóm tắt ngắn gọn 1 câu bằng tiếng Việt về những gì đọc được theo QĐ 88.",
           },
           items: {
             type: Type.ARRAY,
@@ -4352,7 +4368,7 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
                 kind: {
                   type: Type.STRING,
                   description:
-                    "Chỉ nhận 1 trong 4 giá trị: 'absent_excused' (vắng có phép, 0đ), 'absent_unexcused' (vắng không phép, trừ 10đ), 'violation' (vi phạm khác/điểm trừ), hoặc 'achievement' (khen thưởng/điểm cộng).",
+                    "Chỉ nhận 1 trong 5 giá trị: 'absent_excused' (vắng CP, 0đ), 'absent_unexcused' (vắng KP, -10đ), 'achievement' (khen thưởng/điểm 8-10 +2đ), 'neutral' (điểm 5-7 hoặc không cộng/trừ, 0đ), hoặc 'violation' (vi phạm QĐ 88).",
                 },
                 rawStudentName: {
                   type: Type.STRING,
@@ -4372,15 +4388,16 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
                 },
                 titleOrType: {
                   type: Type.STRING,
-                  description: "Loại ngắn gọn (VD: Vắng có phép, Vắng không phép, Đi trễ, Phát biểu tốt).",
+                  description: "Loại ngắn gọn (VD: Đạt 8 điểm môn Toán học, Vắng có phép, Vắng không phép, Đi trễ).",
                 },
                 content: {
                   type: Type.STRING,
-                  description: "Nội dung chi tiết lý do vắng, vi phạm hoặc khen thưởng.",
+                  description: "Nội dung chi tiết lý do vắng, điểm môn học, vi phạm hoặc khen thưởng.",
                 },
                 points: {
                   type: Type.INTEGER,
-                  description: "Số điểm: 0 cho absent_excused, 10 cho absent_unexcused, số nguyên dương cho violation/achievement.",
+                  description:
+                    "Điểm thi đua QĐ 88: 0 cho absent_excused/neutral, 10 cho absent_unexcused, 2 cho điểm 8-10 môn học, 3 cho điểm <5 môn học, số nguyên dương cho violation/achievement.",
                 },
                 confidence: {
                   type: Type.STRING,
@@ -4430,52 +4447,95 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
         }
       }
 
+      const detectAcademicGradeServer = (text: string): number | null => {
+        const norm = String(text || "")
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[đĐ]/g, "d")
+          .toLowerCase();
+        const m1 = norm.match(
+          /(?:^|[\s,;:–—(])(?![+-])(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:diem|d)\s+(?:mon|toan|ngu van|van|tieng anh|anh|vat ly|vat li|ly|li|hoa|sinh|lich su|su|dia|gdcd|ktpl|tin|cong nghe|gdtc|gdqp|hdtn|gddp|kiem tra|kt\b|tra bai|mieng|thuong xuyen|15p|15 phut|1 tiet|giua ky|cuoi ky)/i
+        );
+        if (m1) {
+          const prefix = norm.slice(0, m1.index || 0).trim();
+          if (!/(?:cong|tru|thuong|phat|[+-])$/.test(prefix)) {
+            const val = parseFloat(m1[1].replace(",", "."));
+            if (!Number.isNaN(val) && val >= 0 && val <= 10) return val;
+          }
+        }
+        const m2 = norm.match(/(?:^|[\s,;:–—(])diem\s+(\d{1,2}(?:[.,]\d{1,2})?)(?=\s|$|[.,;):–—-])/i);
+        if (m2) {
+          const val = parseFloat(m2[1].replace(",", "."));
+          if (!Number.isNaN(val) && val >= 0 && val <= 10) return val;
+        }
+        return null;
+      };
+
       const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
       const normalizedItems = rawItems
         .filter((it: any) => it && (it.rawStudentName || it.matchedStudentId))
         .slice(0, 150)
         .map((it: any) => {
           const rawKind = String(it.kind || "").toLowerCase().trim();
-          const combinedText = `${it.titleOrType || ""} ${it.content || ""}`
+          const combinedRaw = `${it.titleOrType || ""} ${it.content || ""}`;
+          const combinedText = combinedRaw
             .normalize("NFD")
             .replace(/[\u0300-\u036f]/g, "")
             .replace(/[đĐ]/g, "d")
             .toLowerCase();
 
-          let kind: "violation" | "achievement" | "absent_excused" | "absent_unexcused";
+          let kind: "violation" | "achievement" | "absent_excused" | "absent_unexcused" | "neutral";
+          let enforcedPoints: number | null = null;
+
           if (
             rawKind === "absent_excused" ||
             rawKind === "excused" ||
             rawKind.includes("co phep") ||
-            rawKind === "cp"
+            rawKind === "cp" ||
+            /(vang|nghi).{0,15}(co phep|xin phep|\bcp\b|\(p\))|\bco phep\b/.test(combinedText)
           ) {
             kind = "absent_excused";
+            enforcedPoints = 0;
           } else if (
             rawKind === "absent_unexcused" ||
             rawKind === "unexcused" ||
             rawKind.includes("khong phep") ||
-            rawKind === "kp"
+            rawKind === "kp" ||
+            /(vang|nghi).{0,15}(khong phep|\bkp\b|\(k\))|\bkhong phep\b/.test(combinedText)
           ) {
             kind = "absent_unexcused";
-          } else if (rawKind === "achievement" || rawKind === "khen thưởng" || rawKind === "bonus") {
-            kind = "achievement";
-          } else if (rawKind === "violation" || rawKind === "vi phạm") {
-            // Safeguard: if AI returned violation but content clearly says vắng có phép / không phép
-            if (/(vang|nghi).{0,12}(co phep|xin phep|\bcp\b|\(p\))|\bco phep\b/.test(combinedText)) {
-              kind = "absent_excused";
-            } else if (/(vang|nghi).{0,12}(khong phep|\bkp\b|\(k\))|\bkhong phep\b/.test(combinedText)) {
-              kind = "absent_unexcused";
+            enforcedPoints = 10;
+          } else {
+            // Safeguard: enforce Decision 88 on academic grades (8-10 => +2đ, 5-7 => 0đ neutral, <5 => -3đ)
+            const academicGrade = detectAcademicGradeServer(combinedRaw);
+            if (academicGrade !== null) {
+              if (academicGrade >= 8) {
+                kind = "achievement";
+                enforcedPoints = 2;
+              } else if (academicGrade >= 5) {
+                kind = "neutral";
+                enforcedPoints = 0;
+              } else {
+                kind = "violation";
+                enforcedPoints = 3;
+              }
+            } else if (rawKind === "neutral" || rawKind === "none" || rawKind === "khong tinh") {
+              kind = "neutral";
+              enforcedPoints = 0;
+            } else if (rawKind === "achievement" || rawKind === "khen thưởng" || rawKind === "bonus") {
+              kind = "achievement";
+            } else if (rawKind === "violation" || rawKind === "vi phạm") {
+              kind = "violation";
+            } else if (
+              defaultKind === "achievement" ||
+              defaultKind === "absent_excused" ||
+              defaultKind === "absent_unexcused" ||
+              defaultKind === "neutral"
+            ) {
+              kind = defaultKind;
             } else {
               kind = "violation";
             }
-          } else if (
-            defaultKind === "achievement" ||
-            defaultKind === "absent_excused" ||
-            defaultKind === "absent_unexcused"
-          ) {
-            kind = defaultKind;
-          } else {
-            kind = "violation";
           }
 
           const dateVal =
@@ -4490,7 +4550,9 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
               : safeDefaultSession;
 
           const pts =
-            kind === "absent_excused"
+            enforcedPoints !== null
+              ? enforcedPoints
+              : kind === "absent_excused" || kind === "neutral"
               ? 0
               : kind === "absent_unexcused"
               ? 10
@@ -4501,6 +4563,8 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
               ? "Vắng có phép"
               : kind === "absent_unexcused"
               ? "Vắng không phép"
+              : kind === "neutral"
+              ? "Không cộng/trừ theo QĐ 88"
               : kind === "achievement"
               ? "Khen thưởng nề nếp / học tập"
               : "Vi phạm nề nếp";
