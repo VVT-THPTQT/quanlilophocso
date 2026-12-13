@@ -32,7 +32,10 @@ import {
   ClipboardCheck,
   Layers,
   BookOpen,
+  Camera,
 } from 'lucide-react';
+import { ExcelGradebookImportModal } from './ExcelGradebookImportModal';
+import { ImageGradebookImportModal } from './ImageGradebookImportModal';
 
 export const GradebookManager: React.FC = () => {
   const {
@@ -54,8 +57,10 @@ export const GradebookManager: React.FC = () => {
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('toan');
   const [selectedSemester, setSelectedSemester] = useState<1 | 2 | 'year'>(1);
 
-  // Dedicated Excel Paste Modal State
+  // Dedicated Excel Paste & File/Image Import Modal State
   const [isPasteModalOpen, setIsPasteModalOpen] = useState(false);
+  const [isExcelImportOpen, setIsExcelImportOpen] = useState(false);
+  const [isImageImportOpen, setIsImageImportOpen] = useState(false);
   const [pasteTargetCol, setPasteTargetCol] = useState<'tx1' | 'tx2' | 'tx3' | 'tx4' | 'tx5' | 'gk' | 'ck' | 'comment' | 'all'>('tx1');
   const [pasteStartStudentIndex, setPasteStartStudentIndex] = useState(0);
   const [pasteRawText, setPasteRawText] = useState('');
@@ -672,6 +677,26 @@ export const GradebookManager: React.FC = () => {
                 )}
               </>
             )}
+
+            <button
+              type="button"
+              onClick={() => setIsExcelImportOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-xs cursor-pointer active:scale-95 transition-all"
+              title="Tải file điểm Excel (.xlsx, .xls, .csv) lên để tự động cập nhật bảng điểm"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Nhập Excel</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsImageImportOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-xs cursor-pointer active:scale-95 transition-all"
+              title="Dán hoặc chọn ảnh phiếu điểm / sổ điểm từ VNEDU để tự động cập nhật"
+            >
+              <Camera className="w-3.5 h-3.5" />
+              <span>Dán ảnh VNEDU</span>
+            </button>
 
             <button
               onClick={activeTabMode === 'subject' ? handleExportExcel : handleExportSummaryExcel}
@@ -1850,6 +1875,66 @@ export const GradebookManager: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* ========================================================================= */}
+      {/* MODAL: TẢI LÊN FILE ĐIỂM EXCEL (.XLSX, .XLS, .CSV)                         */}
+      {/* ========================================================================= */}
+      <ExcelGradebookImportModal
+        isOpen={isExcelImportOpen}
+        onClose={() => setIsExcelImportOpen(false)}
+        activeTabMode={activeTabMode}
+        classInfo={classInfo}
+        selectedClassId={selectedClassId}
+        selectedSemester={selectedSemester}
+        currentSubject={currentSubject}
+        students={students}
+        currentScores={scores}
+        onSubjectScoresImported={(updatedScores, summaryMessage) => {
+          setScores(updatedScores);
+          showNotification(summaryMessage, 'success');
+        }}
+        onMultiSubjectSummaryImported={(summaryMessage) => {
+          const reloaded = GradebookService.getSubjectScores(
+            selectedClassId,
+            selectedSemester,
+            selectedSubjectId,
+            students,
+            classInfo
+          );
+          setScores(reloaded);
+          showNotification(summaryMessage, 'success');
+        }}
+      />
+
+      {/* ========================================================================= */}
+      {/* MODAL: DÁN ẢNH PHIẾU ĐIỂM / SỔ ĐIỂM VNEDU (AI VISION)                      */}
+      {/* ========================================================================= */}
+      <ImageGradebookImportModal
+        isOpen={isImageImportOpen}
+        onClose={() => setIsImageImportOpen(false)}
+        activeTabMode={activeTabMode}
+        classInfo={classInfo}
+        selectedClassId={selectedClassId}
+        selectedSemester={selectedSemester}
+        currentSubject={currentSubject}
+        students={students}
+        currentScores={scores}
+        onSubjectScoresImported={(updatedScores, summaryMessage) => {
+          setScores(updatedScores);
+          showNotification(summaryMessage, 'success');
+        }}
+        onMultiSubjectSummaryImported={(summaryMessage) => {
+          const reloaded = GradebookService.getSubjectScores(
+            selectedClassId,
+            selectedSemester,
+            selectedSubjectId,
+            students,
+            classInfo
+          );
+          setScores(reloaded);
+          showNotification(summaryMessage, 'success');
+        }}
+      />
     </div>
   );
 };

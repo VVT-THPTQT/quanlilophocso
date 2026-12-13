@@ -890,7 +890,7 @@ export function parsePastedScoreList(
  * Compresses and resizes an uploaded/captured photo on an HTML canvas (max 1600px, JPEG 0.85)
  * so it uploads fast on mobile networks and stays safely below serverless payload limits.
  */
-export function compressImageForAI(file: File | Blob): Promise<{
+export function compressImageForAI(file: File | Blob, maxDim = 1600): Promise<{
   base64: string;
   mimeType: string;
   previewUrl: string;
@@ -903,7 +903,7 @@ export function compressImageForAI(file: File | Blob): Promise<{
       const img = new Image();
       img.onerror = () => reject(new Error('Tệp không phải là định dạng hình ảnh hợp lệ.'));
       img.onload = () => {
-        const MAX_DIM = 1600;
+        const MAX_DIM = maxDim;
         let { width, height } = img;
         if (width > MAX_DIM || height > MAX_DIM) {
           if (width >= height) {

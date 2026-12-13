@@ -6154,6 +6154,10 @@ export const StorageService = {
                 s?.tx5 != null ||
                 s?.gk != null ||
                 s?.ck != null ||
+                s?.avgScore != null ||
+                s?.avgHK1 != null ||
+                s?.avgHK2 != null ||
+                s?.avgYear != null ||
                 s?.isLocked ||
                 s?.isNotifiedParent ||
                 (typeof s?.comment === 'string' && s.comment.trim() !== '')

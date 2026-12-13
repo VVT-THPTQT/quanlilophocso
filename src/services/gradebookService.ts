@@ -214,9 +214,9 @@ export class GradebookService {
         const s2 = hk2Scores.find((s) => s.studentId === st.id || s.studentCode === st.studentCode);
         const storedItem = storedYearScores.find((s) => s.studentId === st.id || s.studentCode === st.studentCode);
 
-        const avgHK1 = s1?.avgScore ?? (s1 ? this.calculatePreviewTBM(s1) : null);
-        const avgHK2 = s2?.avgScore ?? (s2 ? this.calculatePreviewTBM(s2) : null);
-        const avgYear = this.calculateYearTBM(avgHK1, avgHK2);
+        const avgHK1 = s1?.avgScore ?? (s1 ? this.calculatePreviewTBM(s1) : null) ?? storedItem?.avgHK1 ?? null;
+        const avgHK2 = s2?.avgScore ?? (s2 ? this.calculatePreviewTBM(s2) : null) ?? storedItem?.avgHK2 ?? null;
+        const avgYear = this.calculateYearTBM(avgHK1, avgHK2) ?? storedItem?.avgYear ?? null;
 
         return {
           id: `${classId}_year_${subjectId}_${st.id}`,
@@ -263,7 +263,7 @@ export class GradebookService {
                 fullName: st.fullName,
                 studentCode: st.studentCode,
                 dob: st.dob,
-                avgScore: this.calculateTBMHK(found, targetSubject.isScored),
+                avgScore: this.calculateTBMHK(found, targetSubject.isScored) ?? found.avgScore ?? null,
               };
             }
             return this.createEmptyScore(st, classId, semester, targetSubject, classInfo);

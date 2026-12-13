@@ -4618,6 +4618,350 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
     }
   });
 
+  // =========================================================================
+  // SERVER-SIDE GEMINI AI: SCAN VNEDU GRADEBOOK / REPORT CARD SCREENSHOT
+  // =========================================================================
+  app.post("/api/ai/parse-vnedu-gradebook", async (req, res) => {
+    try {
+      const apiKey = (process.env.GEMINI_API_KEY || "").trim();
+      if (!apiKey) {
+        return res.status(503).json({
+          success: false,
+          code: "MISSING_API_KEY",
+          message:
+            "Chưa cấu hình khóa GEMINI_API_KEY trên máy chủ. Vui lòng thiết lập GEMINI_API_KEY trong Settings > Secrets (hoặc Vercel Environment Variables) để bật quét ảnh phiếu điểm VNEDU.",
+        });
+      }
+
+      const {
+        imageBase64,
+        mimeType,
+        expectedMode = "auto",
+        subjectName = "Toán học",
+        subjectId = "toan",
+        semester = 1,
+        className = "11A2",
+        students = [],
+      } = req.body || {};
+
+      if (!imageBase64 || typeof imageBase64 !== "string" || imageBase64.length < 32) {
+        return res.status(400).json({
+          success: false,
+          message: "Vui lòng dán hoặc chọn một hình ảnh phiếu điểm VNEDU rõ nét.",
+        });
+      }
+      if (imageBase64.length > 14_000_000) {
+        return res.status(413).json({
+          success: false,
+          message: "Ảnh có dung lượng quá lớn. Vui lòng chọn ảnh nhỏ hơn 10MB.",
+        });
+      }
+
+      const safeStudents = Array.isArray(students)
+        ? students.slice(0, 120).map((s: any) => ({
+            id: String(s?.id || ""),
+            code: String(s?.studentCode || ""),
+            name: String(s?.fullName || ""),
+            dob: String(s?.dob || ""),
+          }))
+        : [];
+
+      const rosterLines = safeStudents
+        .map((s) => `- id="${s.id}" | mã="${s.code}" | tên="${s.name}" | ngày_sinh="${s.dob}"`)
+        .join("\n");
+
+      const systemInstruction = [
+        `Bạn là trợ lý trích xuất chính xác dữ liệu Bảng điểm / Phiếu điểm từ hệ thống VNEDU (hoặc SMAS / Excel chụp màn hình) cho Lớp ${className}.`,
+        "Các mã môn học chuẩn (`subjectId`) hợp lệ của trường THPT Quốc Thái:",
+        "- `toan`: Toán / Toán học",
+        "- `van`: Ngữ văn / Văn",
+        "- `anh`: Tiếng Anh / Anh / Ngoại ngữ",
+        "- `li`: Vật lí / Vật lý / Lí / Lý",
+        "- `hoa`: Hóa học / Hóa",
+        "- `sinh`: Sinh học / Sinh",
+        "- `su`: Lịch sử / Sử",
+        "- `dia`: Địa lí / Địa lý / Địa",
+        "- `ktpl`: Giáo dục kinh tế và pháp luật / GDKTPL / KTPL / GDCD",
+        "- `tin`: Tin học / Tin",
+        "- `cn`: Công nghệ / CN",
+        "- `gdtc`: Giáo dục thể chất / GDTC / Thể dục (xếp loại Đ / Đạt hoặc CĐ / Chưa đạt)",
+        "- `gdqp`: Giáo dục quốc phòng và an ninh / GDQP / GDQPAN",
+        "- `hdtn`: Hoạt động trải nghiệm, hướng nghiệp / HĐTN / HĐTNHN (xếp loại Đ / Đạt hoặc CĐ / Chưa đạt)",
+        "- `gddp`: Giáo dục địa phương / GDĐP",
+        "",
+        "QUY TRÌNH BẮT BUỘC KHI ĐỌC BẢNG ĐIỂM VNEDU (CHỐNG NHẦM CỘT ĐĐGgk VÀO TX5):",
+        "BƯỚC 1 — Đọc kỹ hàng tiêu đề cột (thường gồm 2 dòng tiêu đề gộp ô trên VNEDU) trước khi đọc điểm:",
+        "- Ghi lại toàn bộ tên cột từ trái sang phải vào `detectedColumns`.",
+        "- Đếm CHÍNH XÁC số cột con nằm dưới nhóm tiêu đề `ĐĐGtx` (hoặc `Thường xuyên` / `TX` / `Miệng / 15p`) và điền vào `txSubColumnCount` (thường trên VNEDU chỉ có 3 hoặc 4 cột con đánh số 1, 2, 3, 4; một số môn có 5 cột).",
+        "- Xác định ranh giới đường kẻ dọc kết thúc nhóm `ĐĐGtx`: cột ngay bên phải sau ranh giới nhóm `ĐĐGtx` có tiêu đề **`ĐĐGgk`** (hoặc `Giữa kỳ`, `GK`, `ĐĐG gk`, `HS 2`) -> ĐÂY LÀ TRƯỜNG `gk`, KHÔNG PHẢI `tx5`!",
+        "- Cột tiếp theo sau `ĐĐGgk` có tiêu đề **`ĐĐGck`** (hoặc `Cuối kỳ`, `CK`, `ĐĐG ck`, `HS 3`) -> ĐÂY LÀ TRƯỜNG `ck`.",
+        "- Cột tiếp theo sau `ĐĐGck` có tiêu đề **`ĐTBmhk`** / `ĐTB` / `TBM` -> ĐÂY LÀ TRƯỜNG `avgScore`.",
+        "",
+        "BƯỚC 2 — Căn thẳng theo đường kẻ dọc của từng cột từ tiêu đề xuống từng học sinh:",
+        "- TUYỆT ĐỐI KHÔNG đếm dồn các con điểm từ trái sang phải để điền lần lượt vào `tx1 -> tx2 -> tx3 -> tx4 -> tx5`!",
+        "- Nếu dưới `ĐĐGtx` chỉ có 4 cột (hoặc 3 cột), thì `tx5` (hoặc `tx4, tx5`) BẮT BUỘC để chuỗi rỗng `\"\"`, còn điểm ở cột `ĐĐGgk` BẮT BUỘC điền vào `gk`!",
+        "- Nếu dưới `ĐĐGtx` có 5 cột nhưng ô `TX5` (hoặc `TX4`, `TX5`) của học sinh bị bỏ trống, còn ô dưới cột `ĐĐGgk` có điểm -> điểm đó BẮT BUỘC điền vào `gk` và `tx5` để `\"\"`!",
+        "- Tương tự, nếu điểm nằm thẳng dưới cột `ĐĐGck`, BẮT BUỘC điền vào `ck`, không điền nhầm sang `gk` hay `tx5`.",
+        "",
+        "Các dạng bảng được hỗ trợ (`detectedMode`):",
+        "1. `subject_semester`: Ảnh sổ điểm chi tiết 1 môn (có `ĐĐGtx`, `ĐĐGgk`, `ĐĐGck`, `ĐTBmhk`, `Nhận xét`).",
+        "2. `subject_year`: Ảnh sổ điểm cả năm 1 môn (có `ĐTB HK1`, `ĐTB HK2`, `ĐTB Cả năm` / `ĐTBmcn`, `Nhận xét`).",
+        "3. `multi_subject_summary`: Ảnh bảng tổng hợp điểm TB nhiều môn của cả lớp HOẶC phiếu điểm cá nhân VNEDU của 1 học sinh liệt kê điểm nhiều môn.",
+        "   - Nếu là Phiếu điểm cá nhân của 1 học sinh (hàng là các môn học, tên học sinh nằm ở phần tiêu đề phiếu): trả về 1 phần tử trong `rows` cho học sinh đó và điền đầy đủ điểm từng môn vào `multiSubjects` (ưu tiên ĐTBmhk / ĐTBm nếu có; nếu đang ở chế độ 1 môn `subject_semester` khớp tên môn `subjectName` thì đồng thời điền đúng `tx1..tx5`, `gk`, `ck`, `avgScore` của môn đó).",
+        "Quy tắc bổ sung:",
+        "- TUYỆT ĐỐI KHÔNG tự bịa ra điểm cho các ô trống. Ô nào trống trên ảnh thì trả về chuỗi rỗng \"\".",
+        "- Chuyển dấu phẩy thập phân kiểu Việt Nam (VD: 8,5 -> \"8.5\"). Giữ nguyên \"Đ\", \"Đạt\", \"CĐ\", \"Chưa đạt\" cho môn nhận xét (`gdtc`, `hdtn`).",
+        "- Đối chiếu Mã HS hoặc Họ tên (và Ngày sinh nếu trùng tên) với DANH SÁCH LỚP để điền đúng `matchedStudentId`. Nếu không tìm thấy trong danh sách thì để \"\".",
+        "- Đọc đủ toàn bộ học sinh hiển thị trong ảnh, giữ đúng thứ tự từ trên xuống dưới.",
+      ].join("\n");
+
+      const semText = semester === "year" ? "Cả năm" : `Học kỳ ${semester}`;
+      const userPrompt = [
+        `DANH SÁCH HỌC SINH LỚP ${className} (${safeStudents.length} em):`,
+        rosterLines || "(Chưa có danh sách lớp)",
+        "",
+        `Ngữ cảnh người dùng đang mở: chế_độ="${expectedMode}", môn_đang_chọn="${subjectName}" (id="${subjectId}"), học_kỳ="${semText}".`,
+        "Hãy kiểm tra kỹ đường kẻ cột dọc phân tách nhóm ĐĐGtx và cột ĐĐGgk, ĐĐGck trên ảnh VNEDU trước khi trích xuất JSON để không bao giờ gán nhầm điểm Giữa kỳ (ĐĐGgk) vào TX5.",
+      ].join("\n");
+
+      const safeMime =
+        typeof mimeType === "string" && /^image\/(jpeg|jpg|png|webp|gif|heic|heif)$/i.test(mimeType)
+          ? mimeType
+          : "image/jpeg";
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build",
+          },
+        },
+      });
+
+      const responseSchema = {
+        type: Type.OBJECT,
+        properties: {
+          detectedColumns: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: "Danh sách chính xác tên các tiêu đề cột từ trái sang phải trên ảnh (VD: ['STT', 'Mã HS', 'Họ và tên', 'TX1', 'TX2', 'TX3', 'TX4', 'ĐĐGgk', 'ĐĐGck', 'ĐTBmhk']).",
+          },
+          txSubColumnCount: {
+            type: Type.INTEGER,
+            description: "Số lượng cột con thực tế nằm dưới nhóm ĐĐGtx trên ảnh (ví dụ: 3, 4 hoặc 5; 0 nếu là bảng tổng hợp nhiều môn).",
+          },
+          detectedMode: {
+            type: Type.STRING,
+            description: "Chỉ nhận 1 trong 3 giá trị: 'subject_semester', 'subject_year', hoặc 'multi_subject_summary'.",
+          },
+          detectedSubjectName: {
+            type: Type.STRING,
+            description: "Tên môn học đọc được trên ảnh (nếu là bảng 1 môn), hoặc 'Nhiều môn'.",
+          },
+          summary: {
+            type: Type.STRING,
+            description: "Tóm tắt ngắn gọn 1 câu những gì đọc được từ ảnh VNEDU.",
+          },
+          rows: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                rawStudentCode: { type: Type.STRING, description: "Mã học sinh trên ảnh (hoặc rỗng)." },
+                rawStudentName: { type: Type.STRING, description: "Họ và tên học sinh trên ảnh." },
+                rawDob: { type: Type.STRING, description: "Ngày sinh trên ảnh nếu có (DD/MM/YYYY hoặc rỗng)." },
+                matchedStudentId: { type: Type.STRING, description: "ID khớp trong danh sách lớp hoặc rỗng." },
+                tx1: { type: Type.STRING, description: "Điểm cột con thứ 1 của ĐĐGtx hoặc rỗng." },
+                tx2: { type: Type.STRING, description: "Điểm cột con thứ 2 của ĐĐGtx hoặc rỗng." },
+                tx3: { type: Type.STRING, description: "Điểm cột con thứ 3 của ĐĐGtx hoặc rỗng." },
+                tx4: { type: Type.STRING, description: "Điểm cột con thứ 4 của ĐĐGtx (để rỗng nếu ĐĐGtx chỉ có 3 cột) hoặc rỗng." },
+                tx5: { type: Type.STRING, description: "Điểm cột con thứ 5 của ĐĐGtx (BẮT BUỘC để rỗng nếu ĐĐGtx chỉ có <= 4 cột hoặc ô TX5 trống) hoặc rỗng." },
+                gk: { type: Type.STRING, description: "Điểm cột ĐĐGgk (Giữa kỳ - Hệ số 2) hoặc rỗng." },
+                ck: { type: Type.STRING, description: "Điểm cột ĐĐGck (Cuối kỳ - Hệ số 3) hoặc rỗng." },
+                avgScore: { type: Type.STRING, description: "Điểm trung bình môn học kỳ ĐTBmhk hoặc rỗng." },
+                avgHK1: { type: Type.STRING, description: "Điểm TB HK1 (nếu có) hoặc rỗng." },
+                avgHK2: { type: Type.STRING, description: "Điểm TB HK2 (nếu có) hoặc rỗng." },
+                avgYear: { type: Type.STRING, description: "Điểm TB Cả năm (nếu có) hoặc rỗng." },
+                comment: { type: Type.STRING, description: "Nhận xét giáo viên (nếu có) hoặc rỗng." },
+                multiSubjects: {
+                  type: Type.ARRAY,
+                  description: "Danh sách điểm từng môn nếu ảnh là bảng điểm nhiều môn hoặc phiếu điểm VNEDU.",
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      subjectId: {
+                        type: Type.STRING,
+                        description: "Mã môn chuẩn: toan, van, anh, li, hoa, sinh, su, dia, ktpl, tin, cn, gdtc, gdqp, hdtn, gddp.",
+                      },
+                      scoreText: {
+                        type: Type.STRING,
+                        description: "Điểm số (VD: '8.5') hoặc 'Đ'/'Đạt'/'CĐ'/'Chưa đạt'.",
+                      },
+                    },
+                    required: ["subjectId", "scoreText"],
+                  },
+                },
+              },
+              required: ["rawStudentName", "matchedStudentId"],
+            },
+          },
+        },
+        required: ["detectedColumns", "txSubColumnCount", "detectedMode", "rows"],
+      };
+
+      const callGeminiWithRetry = async (attempt = 0): Promise<any> => {
+        try {
+          return await ai.models.generateContent({
+            model: "gemini-4-hydrogen",
+            contents: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: safeMime,
+                    data: imageBase64,
+                  },
+                },
+                { text: userPrompt },
+              ],
+            },
+            config: {
+              systemInstruction,
+              responseMimeType: "application/json",
+              responseSchema,
+            },
+          });
+        } catch (err: any) {
+          const status = Number(err?.status || err?.code || 0);
+          if (attempt < 1 && (status === 429 || status >= 500)) {
+            await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
+            return callGeminiWithRetry(attempt + 1);
+          }
+          throw err;
+        }
+      };
+
+      const aiResponse = await callGeminiWithRetry();
+      const rawJsonText = (aiResponse?.text ?? "{}").trim();
+
+      let parsed: any = {};
+      try {
+        parsed = JSON.parse(rawJsonText);
+      } catch {
+        const jsonMatch = rawJsonText.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          parsed = JSON.parse(jsonMatch[0]);
+        } else {
+          throw new Error("AI trả về định dạng không hợp lệ. Vui lòng chụp lại ảnh phiếu điểm VNEDU rõ nét hơn.");
+        }
+      }
+
+      const detectedMode =
+        parsed?.detectedMode === "subject_year" || parsed?.detectedMode === "multi_subject_summary"
+          ? parsed.detectedMode
+          : "subject_semester";
+
+      const detectedColumns: string[] = Array.isArray(parsed?.detectedColumns)
+        ? parsed.detectedColumns.map((c: any) => String(c || "").trim()).filter(Boolean)
+        : [];
+      const txSubColumnCount = Number(parsed?.txSubColumnCount || 0);
+      const hasExplicitGkColumn = detectedColumns.some((c) => {
+        const norm = c
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[đĐ]/g, "d")
+          .toLowerCase();
+        return norm.includes("gk") || norm.includes("giua ky") || norm.includes("giua ki");
+      });
+      const hasExplicitCkColumn = detectedColumns.some((c) => {
+        const norm = c
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[đĐ]/g, "d")
+          .toLowerCase();
+        return norm.includes("ck") || norm.includes("cuoi ky") || norm.includes("cuoi ki");
+      });
+
+      const rawRows = Array.isArray(parsed?.rows) ? parsed.rows : [];
+      const rows = rawRows.map((row: any) => {
+        if (!row || typeof row !== "object") return row;
+        const copy = { ...row };
+        // Server-side safeguard: if the VNEDU image explicitly has <= 4 TX sub-columns and a GK column,
+        // tx5 cannot legally contain a TX score, so move shifted columns back to gk (and ck if applicable).
+        if (detectedMode === "subject_semester" && hasExplicitGkColumn && txSubColumnCount > 0 && txSubColumnCount <= 4) {
+          const tx5Val = String(copy.tx5 ?? "").trim();
+          const gkVal = String(copy.gk ?? "").trim();
+          const ckVal = String(copy.ck ?? "").trim();
+          if (txSubColumnCount === 4 && tx5Val) {
+            if (!gkVal) {
+              copy.gk = tx5Val;
+              copy.tx5 = "";
+            } else if (hasExplicitCkColumn && !ckVal) {
+              copy.ck = gkVal;
+              copy.gk = tx5Val;
+              copy.tx5 = "";
+            }
+          } else if (txSubColumnCount === 3) {
+            const tx4Val = String(copy.tx4 ?? "").trim();
+            if (tx4Val && !gkVal) {
+              copy.gk = tx4Val;
+              copy.tx4 = "";
+              if (tx5Val && !ckVal) {
+                copy.ck = tx5Val;
+                copy.tx5 = "";
+              }
+            } else if (tx5Val) {
+              if (!gkVal) {
+                copy.gk = tx5Val;
+                copy.tx5 = "";
+              } else if (hasExplicitCkColumn && !ckVal) {
+                copy.ck = gkVal;
+                copy.gk = tx5Val;
+                copy.tx5 = "";
+              }
+            }
+          }
+        }
+        return copy;
+      });
+
+      return res.json({
+        success: true,
+        detectedMode,
+        detectedColumns,
+        txSubColumnCount,
+        detectedSubjectName: typeof parsed?.detectedSubjectName === "string" ? parsed.detectedSubjectName : "",
+        summary:
+          typeof parsed?.summary === "string"
+            ? parsed.summary
+            : `Đã đọc được ${rows.length} dòng học sinh từ ảnh phiếu điểm VNEDU.`,
+        rows,
+      });
+    } catch (err: any) {
+      console.error("[AI Parse VNEDU Gradebook Error]", err);
+      const errText = String(err?.message || "");
+      const status = Number(err?.status || 0);
+
+      if (status === 403 || errText.includes("API_KEY_INVALID") || errText.includes("PERMISSION_DENIED")) {
+        return res.status(403).json({
+          success: false,
+          message:
+            "Khóa GEMINI_API_KEY trên máy chủ chưa hợp lệ hoặc chưa được cấp quyền. Vui lòng kiểm tra lại GEMINI_API_KEY trong Settings > Secrets.",
+        });
+      }
+      if (status === 429 || errText.includes("RESOURCE_EXHAUSTED")) {
+        return res.status(429).json({
+          success: false,
+          message: "Dịch vụ AI đang tạm hết hạn mức yêu cầu. Vui lòng thử lại sau ít phút.",
+        });
+      }
+
+      return res.status(500).json({
+        success: false,
+        message: "Không thể quét ảnh phiếu điểm VNEDU lúc này: " + (errText || "Lỗi kết nối máy chủ AI."),
+      });
+    }
+  });
+
   if (!options?.skipVite) {
     const distPath = path.resolve(process.cwd(), "dist");
     const hasDist = fs.existsSync(path.join(distPath, "index.html"));
@@ -4634,7 +4978,7 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
         const vitePkg = "vite";
         const { createServer: createViteServer } = await import(/* @vite-ignore */ vitePkg);
         const vite = await createViteServer({
-          server: { middlewareMode: true, hmr: false },
+          server: { middlewareMode: true, hmr: false, allowedHosts: true },
           appType: "spa",
         });
         app.use(vite.middlewares);
