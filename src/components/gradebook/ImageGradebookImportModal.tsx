@@ -349,7 +349,7 @@ export const ImageGradebookImportModal: React.FC<ImageGradebookImportModalProps>
     async (file: File | Blob) => {
       setScanError(null);
       try {
-        const compressed = await compressImageForAI(file, 2200);
+        const compressed = await compressImageForAI(file, 2800, 0.9);
         setImagePreviewUrl(compressed.previewUrl);
         setImageBase64(compressed.base64);
         setImageMimeType(compressed.mimeType);

@@ -4699,8 +4699,10 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
         "",
         "BƯỚC 2 — Căn thẳng theo đường kẻ dọc của từng cột từ tiêu đề xuống từng học sinh:",
         "- TUYỆT ĐỐI KHÔNG đếm dồn các con điểm từ trái sang phải để điền lần lượt vào `tx1 -> tx2 -> tx3 -> tx4 -> tx5`!",
+        "- CẢNH BÁO ĐẶC BIỆT (RẤT HAY GẶP TRÊN VNEDU): Nhiều bảng điểm chỉ nhập `TX1`, `TX2` (hoặc bỏ trống `TX1` ở một số em), còn các cột `TX3`, `TX4`, `TX5` ĐỂ TRỐNG HOÀN TOÀN (tạo thành khoảng trống rộng ở giữa bảng, chỉ có tam giác xanh nhỏ ở góc ô), trong khi cột **`ĐĐGgk`** ở bên phải sau khoảng trống VẪN CÓ ĐẦY ĐỦ ĐIỂM (VD: 7.3, 7.0, 6.1...).",
+        "- TUYỆT ĐỐI KHÔNG ĐƯỢC dừng đọc khi thấy `TX3`, `TX4`, `TX5` trống hay bỏ sót cột `ĐĐGgk`! Với MỖI dòng học sinh, phải dò hết sang bên phải qua các ô trống để đọc bằng được giá trị ở cột `ĐĐGgk` (và `ĐĐGck`, `ĐTBmhk` nếu có).",
         "- Nếu dưới `ĐĐGtx` chỉ có 4 cột (hoặc 3 cột), thì `tx5` (hoặc `tx4, tx5`) BẮT BUỘC để chuỗi rỗng `\"\"`, còn điểm ở cột `ĐĐGgk` BẮT BUỘC điền vào `gk`!",
-        "- Nếu dưới `ĐĐGtx` có 5 cột nhưng ô `TX5` (hoặc `TX4`, `TX5`) của học sinh bị bỏ trống, còn ô dưới cột `ĐĐGgk` có điểm -> điểm đó BẮT BUỘC điền vào `gk` và `tx5` để `\"\"`!",
+        "- Nếu dưới `ĐĐGtx` có 5 cột nhưng các ô `TX3`, `TX4`, `TX5` của học sinh bị bỏ trống, còn ô dưới cột `ĐĐGgk` có điểm -> `tx3/tx4/tx5` để `\"\"`, còn điểm dưới `ĐĐGgk` BẮT BUỘC điền vào `gk`!",
         "- Tương tự, nếu điểm nằm thẳng dưới cột `ĐĐGck`, BẮT BUỘC điền vào `ck`, không điền nhầm sang `gk` hay `tx5`.",
         "",
         "Các dạng bảng được hỗ trợ (`detectedMode`):",
@@ -4721,7 +4723,7 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
         rosterLines || "(Chưa có danh sách lớp)",
         "",
         `Ngữ cảnh người dùng đang mở: chế_độ="${expectedMode}", môn_đang_chọn="${subjectName}" (id="${subjectId}"), học_kỳ="${semText}".`,
-        "Hãy kiểm tra kỹ đường kẻ cột dọc phân tách nhóm ĐĐGtx và cột ĐĐGgk, ĐĐGck trên ảnh VNEDU trước khi trích xuất JSON để không bao giờ gán nhầm điểm Giữa kỳ (ĐĐGgk) vào TX5.",
+        "Hãy kiểm tra kỹ toàn bộ chiều ngang bảng từ trái sang phải, đặc biệt chú ý vùng bên phải sau các cột TX trống (TX3, TX4, TX5) để đọc đầy đủ không sót bất kỳ điểm nào ở cột ĐĐGgk (Giữa kỳ) và ĐĐGck (Cuối kỳ).",
       ].join("\n");
 
       const safeMime =
@@ -4744,11 +4746,20 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
           detectedColumns: {
             type: Type.ARRAY,
             items: { type: Type.STRING },
-            description: "Danh sách chính xác tên các tiêu đề cột từ trái sang phải trên ảnh (VD: ['STT', 'Mã HS', 'Họ và tên', 'TX1', 'TX2', 'TX3', 'TX4', 'ĐĐGgk', 'ĐĐGck', 'ĐTBmhk']).",
+            description: "Danh sách chính xác tên các tiêu đề cột từ trái sang phải trên ảnh (VD: ['STT', 'Mã HS', 'Họ và tên', 'Ngày sinh', 'TX1', 'TX2', 'TX3', 'TX4', 'TX5', 'ĐĐGgk', 'ĐĐGck']).",
           },
           txSubColumnCount: {
             type: Type.INTEGER,
             description: "Số lượng cột con thực tế nằm dưới nhóm ĐĐGtx trên ảnh (ví dụ: 3, 4 hoặc 5; 0 nếu là bảng tổng hợp nhiều môn).",
+          },
+          gkColumnHasScores: {
+            type: Type.BOOLEAN,
+            description: "Có điểm số nào xuất hiện dưới cột ĐĐGgk (Giữa kỳ) ở phía bên phải bảng hay không? Hãy nhìn kỹ cột ĐĐGgk trước khi trả lời.",
+          },
+          gkPreviewFirstRows: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: "Liệt kê tối đa 5 con điểm đầu tiên đọc được từ trên xuống dưới ngay dưới cột ĐĐGgk (trả về [] nếu cột ĐĐGgk trống hoàn toàn).",
           },
           detectedMode: {
             type: Type.STRING,
@@ -4773,10 +4784,10 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
                 matchedStudentId: { type: Type.STRING, description: "ID khớp trong danh sách lớp hoặc rỗng." },
                 tx1: { type: Type.STRING, description: "Điểm cột con thứ 1 của ĐĐGtx hoặc rỗng." },
                 tx2: { type: Type.STRING, description: "Điểm cột con thứ 2 của ĐĐGtx hoặc rỗng." },
-                tx3: { type: Type.STRING, description: "Điểm cột con thứ 3 của ĐĐGtx hoặc rỗng." },
-                tx4: { type: Type.STRING, description: "Điểm cột con thứ 4 của ĐĐGtx (để rỗng nếu ĐĐGtx chỉ có 3 cột) hoặc rỗng." },
+                tx3: { type: Type.STRING, description: "Điểm cột con thứ 3 của ĐĐGtx hoặc rỗng (KHÔNG điền nhầm điểm ĐĐGgk vào đây)." },
+                tx4: { type: Type.STRING, description: "Điểm cột con thứ 4 của ĐĐGtx (để rỗng nếu ĐĐGtx chỉ có 3 cột hoặc ô TX4 trống) hoặc rỗng." },
                 tx5: { type: Type.STRING, description: "Điểm cột con thứ 5 của ĐĐGtx (BẮT BUỘC để rỗng nếu ĐĐGtx chỉ có <= 4 cột hoặc ô TX5 trống) hoặc rỗng." },
-                gk: { type: Type.STRING, description: "Điểm cột ĐĐGgk (Giữa kỳ - Hệ số 2) hoặc rỗng." },
+                gk: { type: Type.STRING, description: "Điểm cột ĐĐGgk (Giữa kỳ - Hệ số 2) nằm bên phải nhóm ĐĐGtx; để rỗng nếu ô ĐĐGgk của HS này trống." },
                 ck: { type: Type.STRING, description: "Điểm cột ĐĐGck (Cuối kỳ - Hệ số 3) hoặc rỗng." },
                 avgScore: { type: Type.STRING, description: "Điểm trung bình môn học kỳ ĐTBmhk hoặc rỗng." },
                 avgHK1: { type: Type.STRING, description: "Điểm TB HK1 (nếu có) hoặc rỗng." },
@@ -4802,11 +4813,11 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
                   },
                 },
               },
-              required: ["rawStudentName", "matchedStudentId"],
+              required: ["rawStudentName", "matchedStudentId", "gk"],
             },
           },
         },
-        required: ["detectedColumns", "txSubColumnCount", "detectedMode", "rows"],
+        required: ["detectedColumns", "txSubColumnCount", "gkColumnHasScores", "detectedMode", "rows"],
       };
 
       const callGeminiWithRetry = async (attempt = 0): Promise<any> => {
@@ -4864,6 +4875,11 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
         ? parsed.detectedColumns.map((c: any) => String(c || "").trim()).filter(Boolean)
         : [];
       const txSubColumnCount = Number(parsed?.txSubColumnCount || 0);
+      const gkColumnHasScores = Boolean(parsed?.gkColumnHasScores);
+      const gkPreviewFirstRows: string[] = Array.isArray(parsed?.gkPreviewFirstRows)
+        ? parsed.gkPreviewFirstRows.map((v: any) => String(v || "").trim()).filter(Boolean)
+        : [];
+
       const hasExplicitGkColumn = detectedColumns.some((c) => {
         const norm = c
           .normalize("NFD")
@@ -4882,7 +4898,7 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
       });
 
       const rawRows = Array.isArray(parsed?.rows) ? parsed.rows : [];
-      const rows = rawRows.map((row: any) => {
+      let rows = rawRows.map((row: any) => {
         if (!row || typeof row !== "object") return row;
         const copy = { ...row };
         // Server-side safeguard: if the VNEDU image explicitly has <= 4 TX sub-columns and a GK column,
@@ -4924,16 +4940,184 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
         return copy;
       });
 
+      // Pass 2 safeguard: VNEDU screenshots with many blank TX columns (e.g. TX3-TX5 empty across 40+ rows)
+      // sometimes cause Pass 1 to drop the ĐĐGgk column or get sparse GK coverage. Run a focused GK/CK read if missing.
+      const gkFilledCount = rows.filter((r: any) => String(r?.gk ?? "").trim() !== "").length;
+      const shouldRunGkRecovery =
+        detectedMode === "subject_semester" &&
+        rows.length >= 2 &&
+        (hasExplicitGkColumn || gkColumnHasScores || gkPreviewFirstRows.length > 0) &&
+        (gkFilledCount === 0 ||
+          ((gkColumnHasScores || gkPreviewFirstRows.length > 0) &&
+            gkFilledCount < Math.ceil(rows.length * 0.5)));
+
+      let recoveredGkCount = 0;
+      if (shouldRunGkRecovery) {
+        try {
+          const recoverySchema = {
+            type: Type.OBJECT,
+            properties: {
+              rows: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    rowNumber: { type: Type.INTEGER, description: "Số thứ tự dòng từ trên xuống dưới (1, 2, 3...)." },
+                    rawStudentCode: { type: Type.STRING, description: "Mã học sinh trên dòng này (hoặc rỗng)." },
+                    rawStudentName: { type: Type.STRING, description: "Họ và tên học sinh trên dòng này." },
+                    gk: { type: Type.STRING, description: "Điểm nằm thẳng dưới cột tiêu đề ĐĐGgk (Giữa kỳ) trên dòng này, hoặc rỗng nếu ô ĐĐGgk trống." },
+                    ck: { type: Type.STRING, description: "Điểm nằm thẳng dưới cột tiêu đề ĐĐGck (Cuối kỳ) trên dòng này, hoặc rỗng nếu ô ĐĐGck trống." },
+                  },
+                  required: ["rowNumber", "rawStudentName", "gk"],
+                },
+              },
+            },
+            required: ["rows"],
+          };
+
+          const expectedRowList = rows
+            .slice(0, 80)
+            .map(
+              (r: any, i: number) =>
+                `${i + 1}. Mã="${String(r?.rawStudentCode || "").trim()}" | Tên="${String(r?.rawStudentName || "").trim()}"`
+            )
+            .join("\n");
+
+          const recoveryPrompt = [
+            "NHIỆM VỤ ĐỐI CHIẾU CỘT ĐĐGgk (ĐIỂM GIỮA KỲ) CHÍNH XÁC:",
+            "Trong ảnh bảng điểm VNEDU này, hãy BỎ QUA hoàn toàn các cột TX1, TX2, TX3, TX4, TX5 (kể cả khi TX3-TX5 để trống).",
+            "Chỉ tập trung nhìn thẳng từ tiêu đề cột **`ĐĐGgk`** (và **`ĐĐGck`** nếu có) ở phía bên phải bảng, gióng thẳng theo đường kẻ dọc xuống từng dòng học sinh từ STT 1 đến hết bảng.",
+            "Đọc chính xác số điểm trong ô `ĐĐGgk` của TỪNG học sinh (ví dụ: 7.3, 7.0, 6.1, ...). Nếu ô `ĐĐGgk` thực sự để trống thì trả về \"\". Tuyệt đối không lấy nhầm điểm từ cột TX1 hay TX2.",
+            "",
+            "Danh sách các dòng cần đối chiếu theo đúng thứ tự từ trên xuống:",
+            expectedRowList,
+          ].join("\n");
+
+          const recoveryResp = await ai.models.generateContent({
+            model: "gemini-4-hydrogen",
+            contents: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: safeMime,
+                    data: imageBase64,
+                  },
+                },
+                { text: recoveryPrompt },
+              ],
+            },
+            config: {
+              responseMimeType: "application/json",
+              responseSchema: recoverySchema,
+            },
+          });
+
+          const recParsed = JSON.parse((recoveryResp?.text ?? "{}").trim());
+          const recRows: any[] = Array.isArray(recParsed?.rows) ? recParsed.rows : [];
+
+          if (recRows.length > 0) {
+            const normName = (v: any) =>
+              String(v || "")
+                .normalize("NFD")
+                .replace(/[\u0300-\u036f]/g, "")
+                .replace(/[đĐ]/g, "d")
+                .toLowerCase()
+                .replace(/\s+/g, " ")
+                .trim();
+
+            const recByCode = new Map<string, any>();
+            const recByName = new Map<string, any>();
+            recRows.forEach((rr: any) => {
+              const c = String(rr?.rawStudentCode || "").trim().toLowerCase();
+              const n = normName(rr?.rawStudentName);
+              if (c) recByCode.set(c, rr);
+              if (n) recByName.set(n, rr);
+            });
+
+            const matchedRecs: Array<{ idx: number; recGk: string; recCk: string }> = rows.map(
+              (r: any, idx: number) => {
+                const code = String(r?.rawStudentCode || "").trim().toLowerCase();
+                const name = normName(r?.rawStudentName);
+                let hit =
+                  (code && recByCode.get(code)) ||
+                  (name && recByName.get(name)) ||
+                  (recRows.length === rows.length ? recRows[idx] : undefined);
+                if (!hit && recRows[idx] && Number(recRows[idx]?.rowNumber) === idx + 1) {
+                  hit = recRows[idx];
+                }
+                return {
+                  idx,
+                  recGk: String(hit?.gk ?? "").trim(),
+                  recCk: String(hit?.ck ?? "").trim(),
+                };
+              }
+            );
+
+            // Detect if Pass 1 accidentally shifted ĐĐGgk into tx5/tx4/tx3 (when Pass 1 gk was empty)
+            const normScoreVal = (v: any) => String(v ?? "").trim().replace(",", ".");
+            const shiftCandidates: Array<"tx5" | "tx4" | "tx3"> = ["tx5", "tx4", "tx3"];
+            let shiftedSourceCol: "tx5" | "tx4" | "tx3" | null = null;
+            for (const col of shiftCandidates) {
+              const laterColsEmpty =
+                col === "tx5" ||
+                (col === "tx4" && rows.every((r: any) => !String(r?.tx5 ?? "").trim())) ||
+                (col === "tx3" &&
+                  rows.every((r: any) => !String(r?.tx4 ?? "").trim() && !String(r?.tx5 ?? "").trim()));
+              if (!laterColsEmpty) continue;
+
+              let eligible = 0;
+              let exactMatches = 0;
+              matchedRecs.forEach(({ idx, recGk }) => {
+                const origGk = normScoreVal(rows[idx]?.gk);
+                const colVal = normScoreVal(rows[idx]?.[col]);
+                if (!origGk && colVal && recGk) {
+                  eligible++;
+                  if (colVal === normScoreVal(recGk)) exactMatches++;
+                }
+              });
+              if (eligible >= 3 && exactMatches / eligible >= 0.65) {
+                shiftedSourceCol = col;
+                break;
+              }
+            }
+
+            rows = rows.map((r: any, idx: number) => {
+              const copy = { ...r };
+              const { recGk, recCk } = matchedRecs[idx];
+              if (!String(copy.gk ?? "").trim() && recGk) {
+                copy.gk = recGk;
+                recoveredGkCount++;
+                if (shiftedSourceCol && normScoreVal(copy[shiftedSourceCol]) === normScoreVal(recGk)) {
+                  copy[shiftedSourceCol] = "";
+                }
+              }
+              if (!String(copy.ck ?? "").trim() && recCk) {
+                copy.ck = recCk;
+              }
+              return copy;
+            });
+          }
+        } catch (recErr) {
+          console.warn("[AI Parse VNEDU Gradebook] GK recovery pass skipped:", recErr);
+        }
+      }
+
+      const baseSummary =
+        typeof parsed?.summary === "string"
+          ? parsed.summary
+          : `Đã đọc được ${rows.length} dòng học sinh từ ảnh phiếu điểm VNEDU.`;
+      const finalSummary =
+        recoveredGkCount > 0
+          ? `${baseSummary} (Đã tự động rà soát bổ sung ${recoveredGkCount} điểm cột ĐĐGgk)`
+          : baseSummary;
+
       return res.json({
         success: true,
         detectedMode,
         detectedColumns,
         txSubColumnCount,
         detectedSubjectName: typeof parsed?.detectedSubjectName === "string" ? parsed.detectedSubjectName : "",
-        summary:
-          typeof parsed?.summary === "string"
-            ? parsed.summary
-            : `Đã đọc được ${rows.length} dòng học sinh từ ảnh phiếu điểm VNEDU.`,
+        summary: finalSummary,
         rows,
       });
     } catch (err: any) {
