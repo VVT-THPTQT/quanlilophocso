@@ -2,6 +2,7 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import zlib from "zlib";
+import { GoogleGenAI, Type } from "@google/genai";
 
 // Disable HMR in AI Studio environment to prevent WebSocket port conflicts and flickering
 process.env.DISABLE_HMR = "true";
@@ -4208,6 +4209,279 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
     } catch (err: any) {
       console.error("Lỗi khi lưu danh sách GVBM:", err);
       return res.status(500).json({ success: false, message: "Lỗi máy chủ: " + err.message });
+    }
+  });
+
+  // =========================================================================
+  // SERVER-SIDE GEMINI AI: SCAN IMAGE / PARSE PASTED LIST OF VIOLATIONS & ACHIEVEMENTS
+  // =========================================================================
+  app.post("/api/ai/parse-scores", async (req, res) => {
+    try {
+      const apiKey = (process.env.GEMINI_API_KEY || "").trim();
+      if (!apiKey) {
+        return res.status(503).json({
+          success: false,
+          code: "MISSING_API_KEY",
+          message:
+            "Chưa cấu hình khóa GEMINI_API_KEY trên máy chủ. Bạn vẫn có thể dùng chức năng \"Phân tích nhanh (tức thì)\" ở mục Dán danh sách, hoặc cấu hình GEMINI_API_KEY trong Settings > Secrets / Vercel Environment Variables để bật quét ảnh AI.",
+        });
+      }
+
+      const {
+        mode,
+        imageBase64,
+        mimeType,
+        rawText,
+        defaultKind = "auto",
+        defaultDate,
+        defaultPoints = 2,
+        defaultReason = "",
+        className = "11A2",
+        students = [],
+      } = req.body || {};
+
+      const isImageMode = mode === "image" || Boolean(imageBase64);
+      const cleanText = typeof rawText === "string" ? rawText.trim() : "";
+
+      if (isImageMode) {
+        if (!imageBase64 || typeof imageBase64 !== "string" || imageBase64.length < 32) {
+          return res.status(400).json({
+            success: false,
+            message: "Vui lòng chọn hoặc chụp một hình ảnh rõ nét để quét.",
+          });
+        }
+        if (imageBase64.length > 14_000_000) {
+          return res.status(413).json({
+            success: false,
+            message: "Ảnh có dung lượng quá lớn. Vui lòng chọn ảnh nhỏ hơn 10MB.",
+          });
+        }
+      } else if (!cleanText) {
+        return res.status(400).json({
+          success: false,
+          message: "Vui lòng dán nội dung danh sách học sinh cần phân tích.",
+        });
+      }
+
+      const safeStudents = Array.isArray(students)
+        ? students.slice(0, 120).map((s: any) => ({
+            id: String(s?.id || ""),
+            code: String(s?.studentCode || ""),
+            name: String(s?.fullName || ""),
+            group: String(s?.group || ""),
+          }))
+        : [];
+
+      const todayIso =
+        typeof defaultDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(defaultDate)
+          ? defaultDate
+          : new Date().toISOString().split("T")[0];
+
+      const rosterLines = safeStudents
+        .map((s) => `- id="${s.id}" | mã="${s.code}" | tên="${s.name}" | tổ="${s.group}"`)
+        .join("\n");
+
+      const systemInstruction = [
+        `Bạn là trợ lý trích xuất dữ liệu sổ theo dõi thi đua - nề nếp trường THPT Quốc Thái (Lớp ${className}).`,
+        "Nhiệm vụ: Đọc chính xác danh sách học sinh vi phạm (điểm trừ) hoặc khen thưởng (điểm cộng) từ hình ảnh chụp sổ/bảng/màn hình hoặc văn bản dán vào.",
+        "Quy tắc bắt buộc:",
+        "1. Chỉ trích xuất các dòng thực sự có trong ảnh hoặc văn bản đầu vào. Không tự bịa thêm học sinh.",
+        "2. Đối chiếu tên học sinh với danh sách lớp chính thức bên dưới để điền đúng `matchedStudentId` (trùng khớp kể cả khi viết tắt, thiếu dấu hoặc chỉ ghi tên/tên đệm). Nếu không chắc chắn khớp em nào, để `matchedStudentId` là chuỗi rỗng \"\".",
+        `3. Nếu người dùng chọn loại mặc định là "${defaultKind}": khi là "violation" thì ưu tiên kind="violation"; khi là "achievement" thì ưu tiên kind="achievement"; khi là "auto" thì tự phân loại chính xác dựa vào ngữ cảnh (đi trễ, vắng, không đồng phục, nói chuyện, thiếu bài, dùng điện thoại, vi phạm, dấu trừ '-' => "violation"; phát biểu, điểm tốt, điểm 9/10, tích cực, khen thưởng, giúp bạn, dấu cộng '+' => "achievement").`,
+        `4. Định dạng ngày luôn là YYYY-MM-DD. Nếu trong ảnh/văn bản chỉ ghi ngày/tháng (ví dụ 12/12) thì dùng năm của ngày mặc định (${todayIso.slice(0, 4)}). Nếu không ghi ngày thì dùng "${todayIso}".`,
+        `5. Giá trị \`points\` luôn là số nguyên dương (ví dụ: 2, 3, 5, 10). Nếu không ghi rõ mức điểm thì dùng mặc định ${Math.max(1, Math.min(100, Number(defaultPoints) || 2))}.`,
+        "6. Nếu một dòng liệt kê nhiều học sinh cùng một lỗi hoặc thành tích (ví dụ: 'Đi trễ: An, Bình, Minh'), hãy tách thành từng bản ghi riêng cho mỗi học sinh.",
+        "7. Giữ ngôn ngữ tiếng Việt chuẩn, rõ ràng, súc tích.",
+      ].join("\n");
+
+      const userPrompt = [
+        `DANH SÁCH HỌC SINH LỚP ${className} (${safeStudents.length} em):`,
+        rosterLines || "(Chưa có danh sách lớp)",
+        "",
+        `Ngữ cảnh mặc định: loại="${defaultKind}", ngày="${todayIso}", điểm mặc định=${defaultPoints}, ghi chú mặc định="${defaultReason}".`,
+        isImageMode
+          ? "Hãy đọc kỹ toàn bộ nội dung trong ảnh đính kèm (cả chữ viết tay, bảng in, ảnh chụp tin nhắn Zalo/Excel) và trích xuất danh sách vi phạm / khen thưởng theo đúng schema JSON."
+          : `Hãy phân tích đoạn danh sách sau và trích xuất từng bản ghi vi phạm / khen thưởng theo đúng schema JSON:\n"""\n${cleanText.slice(0, 12000)}\n"""`,
+      ].join("\n");
+
+      const parts: any[] = [];
+      if (isImageMode) {
+        const safeMime =
+          typeof mimeType === "string" && /^image\/(jpeg|jpg|png|webp|gif|heic|heif)$/i.test(mimeType)
+            ? mimeType
+            : "image/jpeg";
+        parts.push({
+          inlineData: {
+            mimeType: safeMime,
+            data: imageBase64,
+          },
+        });
+      }
+      parts.push({ text: userPrompt });
+
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build",
+          },
+        },
+      });
+
+      const responseSchema = {
+        type: Type.OBJECT,
+        properties: {
+          summary: {
+            type: Type.STRING,
+            description: "Tóm tắt ngắn gọn 1 câu bằng tiếng Việt về những gì đọc được.",
+          },
+          items: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                kind: {
+                  type: Type.STRING,
+                  description: "Chỉ nhận 'violation' (vi phạm/điểm trừ) hoặc 'achievement' (khen thưởng/điểm cộng).",
+                },
+                rawStudentName: {
+                  type: Type.STRING,
+                  description: "Tên học sinh đúng như đọc được trong ảnh hoặc văn bản.",
+                },
+                matchedStudentId: {
+                  type: Type.STRING,
+                  description: "ID chính xác của học sinh trong danh sách lớp đã cung cấp, hoặc rỗng nếu không khớp.",
+                },
+                date: {
+                  type: Type.STRING,
+                  description: "Ngày xảy ra định dạng YYYY-MM-DD.",
+                },
+                titleOrType: {
+                  type: Type.STRING,
+                  description: "Loại vi phạm ngắn gọn hoặc tên thành tích/khen thưởng.",
+                },
+                content: {
+                  type: Type.STRING,
+                  description: "Nội dung chi tiết vi phạm hoặc lý do khen thưởng.",
+                },
+                points: {
+                  type: Type.INTEGER,
+                  description: "Số điểm cộng hoặc điểm trừ (luôn là số nguyên dương).",
+                },
+                confidence: {
+                  type: Type.STRING,
+                  description: "Độ tin cậy nhận diện: 'high', 'medium', hoặc 'low'.",
+                },
+              },
+              required: ["kind", "rawStudentName", "matchedStudentId", "date", "titleOrType", "content", "points"],
+            },
+          },
+        },
+        required: ["items"],
+      };
+
+      const callGeminiWithRetry = async (attempt = 0): Promise<any> => {
+        try {
+          return await ai.models.generateContent({
+            model: "gemini-4-hydrogen",
+            contents: { parts },
+            config: {
+              systemInstruction,
+              responseMimeType: "application/json",
+              responseSchema,
+            },
+          });
+        } catch (err: any) {
+          const status = Number(err?.status || err?.code || 0);
+          if (attempt < 1 && (status === 429 || status >= 500)) {
+            await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
+            return callGeminiWithRetry(attempt + 1);
+          }
+          throw err;
+        }
+      };
+
+      const aiResponse = await callGeminiWithRetry();
+      const rawJsonText = (aiResponse?.text ?? "{}").trim();
+
+      let parsed: any = {};
+      try {
+        parsed = JSON.parse(rawJsonText);
+      } catch {
+        const jsonMatch = rawJsonText.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          parsed = JSON.parse(jsonMatch[0]);
+        } else {
+          throw new Error("AI trả về định dạng không hợp lệ. Vui lòng thử chụp ảnh rõ nét hơn.");
+        }
+      }
+
+      const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
+      const normalizedItems = rawItems
+        .filter((it: any) => it && (it.rawStudentName || it.matchedStudentId))
+        .slice(0, 150)
+        .map((it: any) => {
+          const rawKind = String(it.kind || "").toLowerCase().trim();
+          const kind: "violation" | "achievement" =
+            rawKind === "achievement" || rawKind === "khen thưởng" || rawKind === "bonus"
+              ? "achievement"
+              : rawKind === "violation" || rawKind === "vi phạm"
+              ? "violation"
+              : defaultKind === "achievement"
+              ? "achievement"
+              : "violation";
+
+          const dateVal =
+            typeof it.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(it.date.trim())
+              ? it.date.trim()
+              : todayIso;
+
+          const pts = Math.max(1, Math.min(100, Math.round(Math.abs(Number(it.points) || Number(defaultPoints) || 2))));
+          const titleOrType = String(it.titleOrType || "").trim() || (kind === "achievement" ? "Khen thưởng nề nếp / học tập" : "Vi phạm nề nếp");
+          const content = String(it.content || "").trim() || defaultReason || titleOrType;
+          const conf = String(it.confidence || "medium").toLowerCase();
+
+          return {
+            kind,
+            rawStudentName: String(it.rawStudentName || "").trim(),
+            matchedStudentId: String(it.matchedStudentId || "").trim(),
+            date: dateVal,
+            titleOrType,
+            content,
+            points: pts,
+            confidence: conf === "high" || conf === "low" ? conf : "medium",
+          };
+        });
+
+      return res.json({
+        success: true,
+        summary: typeof parsed?.summary === "string" ? parsed.summary : `Đã nhận diện ${normalizedItems.length} bản ghi.`,
+        items: normalizedItems,
+      });
+    } catch (err: any) {
+      console.error("[AI Parse Scores Error]", err);
+      const errText = String(err?.message || "");
+      const status = Number(err?.status || 0);
+
+      if (status === 403 || errText.includes("API_KEY_INVALID") || errText.includes("PERMISSION_DENIED")) {
+        return res.status(403).json({
+          success: false,
+          message:
+            "Khóa GEMINI_API_KEY trên máy chủ chưa hợp lệ hoặc chưa được cấp quyền. Vui lòng kiểm tra lại GEMINI_API_KEY trong Settings > Secrets (hoặc Vercel Environment Variables).",
+        });
+      }
+      if (status === 429 || errText.includes("RESOURCE_EXHAUSTED")) {
+        return res.status(429).json({
+          success: false,
+          message:
+            "Dịch vụ AI đang tạm hết hạn mức yêu cầu. Vui lòng thử lại sau ít phút hoặc dùng tính năng \"Phân tích nhanh (tức thì)\" cho danh sách văn bản.",
+        });
+      }
+
+      return res.status(500).json({
+        success: false,
+        message: "Không thể phân tích ảnh/văn bản lúc này: " + (errText || "Lỗi kết nối máy chủ AI."),
+      });
     }
   });
 

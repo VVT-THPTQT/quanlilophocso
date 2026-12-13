@@ -5,6 +5,7 @@ import { GVCNClassSyncModal } from './GVCNClassSyncModal';
 import { WeeklyProgressTracker } from './WeeklyProgressTracker';
 import { ViolationModal } from '../competition/ViolationModal';
 import { AchievementModal } from '../competition/AchievementModal';
+import { SmartImportScoresModal } from '../competition/SmartImportScoresModal';
 import { MediaLightboxModal } from '../common/MediaLightboxModal';
 import { Violation, Achievement } from '../../types';
 import { getStudentStatsMap, sortStudentsByDisciplineAndBonus } from '../../utils/studentRanking';
@@ -51,6 +52,7 @@ import {
   Image as ImageIcon,
   List,
   LayoutGrid,
+  ScanLine,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -117,6 +119,7 @@ export const GVCNDashboard: React.FC<GVCNDashboardProps> = ({
   const [isResettingScoring, setIsResettingScoring] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
   const [viewingMedia, setViewingMedia] = useState<{ url: string; title: string; subtitle?: string; date?: string; author?: string } | null>(null);
+  const [isSmartImportOpen, setIsSmartImportOpen] = useState(false);
 
   // States for viewing, editing, and deleting violation & achievement points
   const [editingViolation, setEditingViolation] = useState<Violation | null>(null);
@@ -584,6 +587,15 @@ export const GVCNDashboard: React.FC<GVCNDashboardProps> = ({
             >
               <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
               <span>- Điểm trừ</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsSmartImportOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 hover:border-indigo-300 text-indigo-800 text-xs font-semibold transition-colors cursor-pointer"
+              title="Quét ảnh chụp hoặc dán danh sách học sinh vi phạm / khen thưởng để tự động cập nhật"
+            >
+              <ScanLine className="w-3.5 h-3.5 text-indigo-600" />
+              <span>Quét ảnh / Dán DS</span>
             </button>
             <button
               type="button"
@@ -2682,6 +2694,14 @@ export const GVCNDashboard: React.FC<GVCNDashboardProps> = ({
         date={viewingMedia?.date}
         author={viewingMedia?.author}
       />
+
+      {/* Smart Scan Image & Paste List Modal */}
+      {isSmartImportOpen && (
+        <SmartImportScoresModal
+          isOpen={isSmartImportOpen}
+          onClose={() => setIsSmartImportOpen(false)}
+        />
+      )}
     </div>
   );
 };

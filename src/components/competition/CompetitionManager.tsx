@@ -5,6 +5,7 @@ import { ExportService } from '../../services/exportService';
 import { AddScoreModal } from './AddScoreModal';
 import { ViolationModal } from './ViolationModal';
 import { AchievementModal } from './AchievementModal';
+import { SmartImportScoresModal } from './SmartImportScoresModal';
 import { MediaLightboxModal } from '../common/MediaLightboxModal';
 import { getStudentStatsMap, sortStudentsByDisciplineAndBonus } from '../../utils/studentRanking';
 import { sortRecordsByEventDate } from '../../utils/dateSort';
@@ -33,6 +34,7 @@ import {
   Trash2,
   Camera,
   ArrowUpDown,
+  ScanLine,
 } from 'lucide-react';
 
 export const CompetitionManager: React.FC = () => {
@@ -96,6 +98,7 @@ export const CompetitionManager: React.FC = () => {
   const [appealReason, setAppealReason] = useState<string>('');
   const [appealFeedback, setAppealFeedback] = useState<string | null>(null);
   const [viewingMedia, setViewingMedia] = useState<{ url: string; title: string; subtitle?: string; date?: string; author?: string } | null>(null);
+  const [isSmartImportOpen, setIsSmartImportOpen] = useState(false);
 
   const currentWeekInfo = useMemo(() => {
     return getWeekInfoForDate(undefined, classInfo.academicYear);
@@ -219,6 +222,15 @@ export const CompetitionManager: React.FC = () => {
           >
             <AlertTriangle className="w-4 h-4 text-rose-600" />
             <span>+ Vi Phạm</span>
+          </button>
+
+          <button
+            onClick={() => setIsSmartImportOpen(true)}
+            className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-800 font-bold text-xs transition-all active:scale-95 cursor-pointer"
+            title="Quét ảnh chụp hoặc dán danh sách học sinh vi phạm / khen thưởng để tự động cập nhật"
+          >
+            <ScanLine className="w-4 h-4 text-indigo-600" />
+            <span>Quét ảnh / Dán DS</span>
           </button>
 
           <button
@@ -1141,6 +1153,14 @@ export const CompetitionManager: React.FC = () => {
         date={viewingMedia?.date}
         author={viewingMedia?.author}
       />
+
+      {/* Smart Scan Image & Paste List Modal */}
+      {isSmartImportOpen && (
+        <SmartImportScoresModal
+          isOpen={isSmartImportOpen}
+          onClose={() => setIsSmartImportOpen(false)}
+        />
+      )}
     </div>
   );
 };
