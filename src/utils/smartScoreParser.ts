@@ -1,12 +1,19 @@
 import { Student } from '../types';
 
+export type ParsedScoreKind =
+  | 'violation'
+  | 'achievement'
+  | 'absent_excused'
+  | 'absent_unexcused';
+
 export interface ParsedScoreDraft {
   id: string;
   selected: boolean;
-  kind: 'violation' | 'achievement';
+  kind: ParsedScoreKind;
   rawStudentName: string;
   matchedStudentId: string;
   date: string;
+  session?: 'morning' | 'afternoon';
   titleOrType: string;
   content: string;
   points: number;
@@ -14,8 +21,9 @@ export interface ParsedScoreDraft {
 }
 
 export interface SmartParseDefaults {
-  defaultKind: 'auto' | 'violation' | 'achievement';
+  defaultKind: 'auto' | ParsedScoreKind;
   defaultDate: string;
+  defaultSession?: 'morning' | 'afternoon';
   defaultPoints: number;
   defaultReason: string;
 }
@@ -131,8 +139,6 @@ const VIOLATION_KEYWORDS = [
   'di tre',
   'di muon',
   'tre gio',
-  'vang',
-  'nghi hoc',
   'khong dong phuc',
   'dong phuc',
   'bang ten',
@@ -156,6 +162,35 @@ const VIOLATION_KEYWORDS = [
   'nhac nho',
   'bo tiet',
   'cup tiet',
+];
+
+const EXCUSED_ABSENCE_PATTERNS = [
+  /\bvang\s+co\s+phep\b/,
+  /\bnghi\s+co\s+phep\b/,
+  /\bvang\s+phep\b/,
+  /\bnghi\s+phep\b/,
+  /\bco\s+phep\b/,
+  /\bxin\s+phep\b/,
+  /\bvang\s+cp\b/,
+  /\bnghi\s+cp\b/,
+  /\bcp\b/,
+  /\bvang\s+p\b/,
+  /\bnghi\s+p\b/,
+  /\bco\s+don\b/,
+];
+
+const UNEXCUSED_ABSENCE_PATTERNS = [
+  /\bvang\s+khong\s+phep\b/,
+  /\bnghi\s+khong\s+phep\b/,
+  /\bkhong\s+phep\b/,
+  /\bvang\s+kp\b/,
+  /\bnghi\s+kp\b/,
+  /\bkp\b/,
+  /\bvang\s+k\b/,
+  /\bnghi\s+k\b/,
+  /\btron\s+hoc\b/,
+  /\bvang\s+hoc\b/,
+  /\bnghi\s+hoc\b/,
 ];
 
 const ACHIEVEMENT_KEYWORDS = [
@@ -248,19 +283,64 @@ function extractPointsAndSign(
   return { points: Math.max(1, Math.min(100, Number(defaultPoints) || 2)), sign: null, cleaned: text };
 }
 
+function detectSession(
+  text: string,
+  defaultSession: 'morning' | 'afternoon' = 'morning'
+): 'morning' | 'afternoon' {
+  const norm = normalizeVietnameseText(text);
+  if (/\bbuoi\s+chieu\b|\bchieu\b/.test(norm)) return 'afternoon';
+  if (/\bbuoi\s+sang\b|\bsang\b/.test(norm)) return 'morning';
+  return defaultSession;
+}
+
+function detectAbsenceKind(text: string): 'absent_excused' | 'absent_unexcused' | null {
+  const raw = String(text || '');
+  const norm = normalizeVietnameseText(raw);
+  // Check explicit bracket shorthand like "(P)" / "(CP)" vs "(K)" / "(KP)"
+  if (/\(\s*(?:c?p)\s*\)/i.test(raw) || EXCUSED_ABSENCE_PATTERNS.some((rx) => rx.test(norm))) {
+    return 'absent_excused';
+  }
+  if (/\(\s*(?:k?p|k)\s*\)/i.test(raw) || UNEXCUSED_ABSENCE_PATTERNS.some((rx) => rx.test(norm))) {
+    return 'absent_unexcused';
+  }
+  if (/\bvang\b/.test(norm)) {
+    return 'absent_unexcused';
+  }
+  return null;
+}
+
+function getDefaultReasonForKind(kind: ParsedScoreKind): string {
+  if (kind === 'absent_excused') return 'Vắng học có phép';
+  if (kind === 'absent_unexcused') return 'Vắng học không phép';
+  if (kind === 'achievement') return 'Khen thưởng học tập / nề nếp';
+  return 'Vi phạm nề nếp';
+}
+
+function getEffectivePointsForKind(kind: ParsedScoreKind, parsedPoints: number): number {
+  if (kind === 'absent_excused') return 0;
+  if (kind === 'absent_unexcused') return 10;
+  return Math.max(1, Math.min(100, parsedPoints));
+}
+
 function detectKind(
   text: string,
   sign: '+' | '-' | null,
-  sectionKind: 'auto' | 'violation' | 'achievement'
-): 'violation' | 'achievement' {
+  sectionKind: 'auto' | ParsedScoreKind
+): ParsedScoreKind {
+  // Always detect excused/unexcused absence first if explicitly written in the line
+  const absenceKind = detectAbsenceKind(text);
+  if (absenceKind) return absenceKind;
+
   if (sign === '+') return 'achievement';
-  if (sign === '-') return 'violation';
+  if (sign === '-') {
+    return sectionKind === 'absent_unexcused' ? 'absent_unexcused' : 'violation';
+  }
   const norm = normalizeVietnameseText(text);
   const hasAch = ACHIEVEMENT_KEYWORDS.some((kw) => norm.includes(kw));
   const hasVio = VIOLATION_KEYWORDS.some((kw) => norm.includes(kw));
   if (hasAch && !hasVio) return 'achievement';
   if (hasVio && !hasAch) return 'violation';
-  if (sectionKind === 'achievement') return 'achievement';
+  if (sectionKind !== 'auto') return sectionKind;
   return 'violation';
 }
 
@@ -280,49 +360,63 @@ export function parsePastedScoreList(
 
   const drafts: ParsedScoreDraft[] = [];
   let activeDate = defaults.defaultDate || new Date().toISOString().split('T')[0];
-  let activeKind: 'auto' | 'violation' | 'achievement' = defaults.defaultKind;
+  let activeSession: 'morning' | 'afternoon' = defaults.defaultSession || 'morning';
+  let activeKind: 'auto' | ParsedScoreKind = defaults.defaultKind;
   let activeSectionReason = defaults.defaultReason || '';
 
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i];
 
-    // Check if this line is a section header (e.g., "VI PHẠM NGÀY 12/12:", "KHEN THƯỞNG:", "Ngày 12/12/2026")
+    // Check if this line is a section header (e.g., "VI PHẠM NGÀY 12/12:", "VẮNG CÓ PHÉP:", "VẮNG KHÔNG PHÉP:", "KHEN THƯỞNG:")
     const normLine = normalizeVietnameseText(line);
     const { date: lineDate, cleaned: lineWithoutDate } = extractDateFromText(line, activeDate);
-    if (lineDate !== activeDate && normalizeVietnameseText(lineWithoutDate).replace(/ngay/g, '').trim().length <= 2) {
+    const lineSession = detectSession(line, activeSession);
+    if (lineDate !== activeDate && normalizeVietnameseText(lineWithoutDate).replace(/ngay|buoi|sang|chieu/g, '').trim().length <= 2) {
       activeDate = lineDate;
+      activeSession = lineSession;
       continue;
     }
 
-    if (
-      (normLine.startsWith('vi pham') || normLine.startsWith('danh sach vi pham') || normLine.startsWith('diem tru')) &&
-      !line.includes('\t') &&
-      line.length < 60 &&
-      !findBestStudentMatch(line, students).student
-    ) {
-      activeKind = 'violation';
-      if (lineDate !== activeDate) activeDate = lineDate;
-      continue;
-    }
-    if (
-      (normLine.startsWith('khen thuong') ||
+    const headerHasNoStudent = !line.includes('\t') && line.length < 65 && !findBestStudentMatch(line, students).student;
+    const colonInHeader = line.indexOf(':');
+    const hasRightSideStudents = colonInHeader > 0 && line.slice(colonInHeader + 1).trim().length > 0;
+
+    if (headerHasNoStudent && !hasRightSideStudents) {
+      const headerAbsence = detectAbsenceKind(line);
+      if (headerAbsence) {
+        activeKind = headerAbsence;
+        if (lineDate !== activeDate) activeDate = lineDate;
+        activeSession = lineSession;
+        continue;
+      }
+      if (
+        normLine.startsWith('vi pham') ||
+        normLine.startsWith('danh sach vi pham') ||
+        normLine.startsWith('diem tru')
+      ) {
+        activeKind = 'violation';
+        if (lineDate !== activeDate) activeDate = lineDate;
+        activeSession = lineSession;
+        continue;
+      }
+      if (
+        normLine.startsWith('khen thuong') ||
         normLine.startsWith('danh sach khen thuong') ||
         normLine.startsWith('thanh tich') ||
-        normLine.startsWith('diem cong')) &&
-      !line.includes('\t') &&
-      line.length < 60 &&
-      !findBestStudentMatch(line, students).student
-    ) {
-      activeKind = 'achievement';
-      if (lineDate !== activeDate) activeDate = lineDate;
-      continue;
+        normLine.startsWith('diem cong')
+      ) {
+        activeKind = 'achievement';
+        if (lineDate !== activeDate) activeDate = lineDate;
+        activeSession = lineSession;
+        continue;
+      }
     }
 
     // Strip leading numbering / bullets (e.g. "1.", "2)", "-", "•", "*")
     line = line.replace(/^\s*(?:\d+[.):\-\s]+|[-•*+]\s+)/, '').trim();
     if (!line) continue;
 
-    // Handle grouped format: "Đi trễ (-2đ): Nguyễn Văn An, Trần Thị Bình"
+    // Handle grouped format: "Vắng có phép: Nguyễn Văn An, Trần Thị Bình" or "Đi trễ (-2đ): An, Bình"
     const colonIdx = line.indexOf(':');
     if (colonIdx > 1 && colonIdx < 60 && !line.includes('\t')) {
       const left = line.slice(0, colonIdx).trim();
@@ -331,6 +425,7 @@ export function parsePastedScoreList(
       if (!leftMatch.student && right.length > 0) {
         // Left side is likely a reason/category, right side is 1 or more student names
         const { date: groupDate, cleaned: leftNoDate } = extractDateFromText(left, activeDate);
+        const groupSession = detectSession(left, activeSession);
         const { points: groupPts, sign: groupSign, cleaned: leftReason } = extractPointsAndSign(
           leftNoDate,
           defaults.defaultPoints
@@ -344,23 +439,30 @@ export function parsePastedScoreList(
         if (studentChunks.length > 0) {
           for (const chunk of studentChunks) {
             const { points: itemPts, sign: itemSign, cleaned: nameClean } = extractPointsAndSign(chunk, groupPts);
-            const finalKind = itemSign ? detectKind(chunk, itemSign, groupKind) : groupKind;
-            const match = findBestStudentMatch(nameClean, students);
+            const chunkAbsence = detectAbsenceKind(chunk);
+            const finalKind: ParsedScoreKind =
+              chunkAbsence || (itemSign ? detectKind(chunk, itemSign, groupKind) : groupKind);
+            const cleanedNameForMatch = nameClean
+              .replace(/\(\s*(?:c?p|k?p|k|có phép|không phép)\s*\)/gi, '')
+              .replace(/\b(?:vắng|nghỉ)?\s*(?:có phép|không phép|cp|kp)\b/gi, '')
+              .trim();
+            const match = findBestStudentMatch(cleanedNameForMatch || nameClean, students);
             const reasonText =
               leftReason.replace(/[:\-–—]+$/, '').trim() ||
               activeSectionReason ||
-              (finalKind === 'achievement' ? 'Khen thưởng học tập / nề nếp' : 'Vi phạm nề nếp');
+              getDefaultReasonForKind(finalKind);
 
             drafts.push({
               id: `draft-${Date.now()}-${drafts.length}-${Math.random().toString(36).slice(2, 6)}`,
               selected: true,
               kind: finalKind,
-              rawStudentName: nameClean || chunk,
+              rawStudentName: cleanedNameForMatch || nameClean || chunk,
               matchedStudentId: match.student?.id || '',
               date: groupDate,
+              session: detectSession(chunk, groupSession),
               titleOrType: reasonText.slice(0, 80),
               content: reasonText,
-              points: itemPts,
+              points: getEffectivePointsForKind(finalKind, itemPts),
               confidence: match.confidence,
             });
           }
@@ -371,6 +473,7 @@ export function parsePastedScoreList(
 
     // Standard single-row format (Excel tabs, " - ", " | ", or comma separated)
     const { date: parsedDate, cleaned: noDateLine } = extractDateFromText(line, activeDate);
+    const parsedSession = detectSession(line, activeSession);
     const { points: parsedPts, sign: parsedSign, cleaned: noPtsLine } = extractPointsAndSign(
       noDateLine,
       defaults.defaultPoints
@@ -384,7 +487,6 @@ export function parsePastedScoreList(
         .split('\t')
         .map((c) => c.trim())
         .filter(Boolean);
-      // Skip leading STT column if numeric
       const startCol = cols.length > 1 && /^\d+$/.test(cols[0]) ? 1 : 0;
       namePart = cols[startCol] || '';
       reasonPart = cols.slice(startCol + 1).join(' - ');
@@ -394,14 +496,11 @@ export function parsePastedScoreList(
       reasonPart = parts.slice(1).join(' - ');
     } else if (noPtsLine.includes(',')) {
       const parts = noPtsLine.split(',').map((p) => p.trim()).filter(Boolean);
-      // Check if ALL comma parts look like student names (e.g., "Nguyễn Văn An, Lê Thị Bình")
       const allPartsAreStudents =
         parts.length >= 2 && parts.every((p) => Boolean(findBestStudentMatch(p, students).student));
       if (allPartsAreStudents) {
         const finalKind = detectKind(line, parsedSign, activeKind);
-        const fallbackReason =
-          activeSectionReason ||
-          (finalKind === 'achievement' ? 'Khen thưởng học tập / nề nếp' : 'Vi phạm nề nếp');
+        const fallbackReason = activeSectionReason || getDefaultReasonForKind(finalKind);
         for (const p of parts) {
           const match = findBestStudentMatch(p, students);
           drafts.push({
@@ -411,9 +510,10 @@ export function parsePastedScoreList(
             rawStudentName: p,
             matchedStudentId: match.student?.id || '',
             date: parsedDate,
+            session: parsedSession,
             titleOrType: fallbackReason.slice(0, 80),
             content: fallbackReason,
-            points: parsedPts,
+            points: getEffectivePointsForKind(finalKind, parsedPts),
             confidence: match.confidence,
           });
         }
@@ -424,6 +524,15 @@ export function parsePastedScoreList(
     } else if (colonIdx > 0) {
       namePart = noPtsLine.slice(0, colonIdx).trim();
       reasonPart = noPtsLine.slice(colonIdx + 1).trim();
+    } else {
+      // Handle single-line shorthand like "Nguyễn Văn An (CP)" or "Trần Thị Bình vắng không phép"
+      const inlineAbsenceMatch = noPtsLine.match(
+        /(\(\s*(?:c?p|k?p|k|có phép|không phép)\s*\)|(?:vắng|nghỉ)\s*(?:học\s*)?(?:có phép|không phép|cp|kp|phép).*)$/i
+      );
+      if (inlineAbsenceMatch && inlineAbsenceMatch.index && inlineAbsenceMatch.index > 1) {
+        namePart = noPtsLine.slice(0, inlineAbsenceMatch.index).trim();
+        reasonPart = inlineAbsenceMatch[1].trim();
+      }
     }
 
     const match = findBestStudentMatch(namePart, students);
@@ -431,7 +540,7 @@ export function parsePastedScoreList(
     const finalReason =
       reasonPart.replace(/^[-–—:,\s]+/, '').trim() ||
       activeSectionReason ||
-      (kind === 'achievement' ? 'Khen thưởng học tập / nề nếp' : 'Vi phạm nề nếp');
+      getDefaultReasonForKind(kind);
 
     drafts.push({
       id: `draft-${Date.now()}-${drafts.length}-${Math.random().toString(36).slice(2, 6)}`,
@@ -440,9 +549,10 @@ export function parsePastedScoreList(
       rawStudentName: namePart || line,
       matchedStudentId: match.student?.id || '',
       date: parsedDate,
+      session: parsedSession,
       titleOrType: finalReason.slice(0, 80),
       content: finalReason,
-      points: parsedPts,
+      points: getEffectivePointsForKind(kind, parsedPts),
       confidence: match.confidence,
     });
   }

@@ -1,9 +1,10 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
-import { Violation, Achievement } from '../../types';
+import { Violation, Achievement, AttendanceRecord, AttendanceSession } from '../../types';
 import { StorageService } from '../../services/storage';
 import {
   ParsedScoreDraft,
+  ParsedScoreKind,
   compressImageForAI,
   findBestStudentMatch,
   parsePastedScoreList,
@@ -22,8 +23,6 @@ import {
   Loader2,
   Image as ImageIcon,
   Save,
-  Star,
-  AlertOctagon,
   UserCheck,
   RefreshCw,
 } from 'lucide-react';
@@ -32,7 +31,7 @@ interface SmartImportScoresModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialMode?: 'image' | 'paste';
-  initialKind?: 'auto' | 'violation' | 'achievement';
+  initialKind?: 'auto' | ParsedScoreKind;
 }
 
 export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
@@ -49,12 +48,14 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
     activeRole,
     batchAddViolations,
     batchAddAchievements,
+    saveAttendanceForDate,
     canCurrentUserEditScores,
   } = useApp();
 
   const [mode, setMode] = useState<'image' | 'paste'>(initialMode);
-  const [defaultKind, setDefaultKind] = useState<'auto' | 'violation' | 'achievement'>(initialKind);
+  const [defaultKind, setDefaultKind] = useState<'auto' | ParsedScoreKind>(initialKind);
   const [defaultDate, setDefaultDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [defaultSession, setDefaultSession] = useState<AttendanceSession>('morning');
   const [defaultPoints, setDefaultPoints] = useState<number>(2);
   const [defaultReason, setDefaultReason] = useState<string>('');
 
@@ -158,10 +159,35 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
         classStudents,
         String(it.matchedStudentId || '')
       );
-      const kind: 'violation' | 'achievement' = it.kind === 'achievement' ? 'achievement' : 'violation';
-      const pts = Math.max(1, Math.min(100, Math.round(Math.abs(Number(it.points) || defaultPoints || 2))));
-      const reason = String(it.content || it.titleOrType || defaultReason || '').trim() ||
-        (kind === 'achievement' ? 'Khen thưởng học tập / nề nếp' : 'Vi phạm nề nếp');
+      const rawKind = String(it.kind || '').toLowerCase().trim();
+      const kind: ParsedScoreKind =
+        rawKind === 'absent_excused'
+          ? 'absent_excused'
+          : rawKind === 'absent_unexcused'
+          ? 'absent_unexcused'
+          : rawKind === 'achievement'
+          ? 'achievement'
+          : 'violation';
+
+      const pts =
+        kind === 'absent_excused'
+          ? 0
+          : kind === 'absent_unexcused'
+          ? 10
+          : Math.max(1, Math.min(100, Math.round(Math.abs(Number(it.points) || defaultPoints || 2))));
+
+      const fallbackReason =
+        kind === 'absent_excused'
+          ? 'Vắng học có phép'
+          : kind === 'absent_unexcused'
+          ? 'Vắng học không phép'
+          : kind === 'achievement'
+          ? 'Khen thưởng học tập / nề nếp'
+          : 'Vi phạm nề nếp';
+
+      const reason = String(it.content || it.titleOrType || defaultReason || '').trim() || fallbackReason;
+      const itemSession: AttendanceSession =
+        it.session === 'afternoon' ? 'afternoon' : defaultSession;
 
       return {
         id: `ai-draft-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
@@ -173,6 +199,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
           typeof it.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(it.date)
             ? it.date
             : defaultDate,
+        session: itemSession,
         titleOrType: String(it.titleOrType || reason).trim().slice(0, 80),
         content: reason,
         points: pts,
@@ -206,6 +233,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
           rawText: targetMode === 'text' ? rawText : undefined,
           defaultKind,
           defaultDate,
+          defaultSession,
           defaultPoints,
           defaultReason,
           className: classInfo?.name || '11A2',
@@ -229,7 +257,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
       const items = Array.isArray(json.items) ? json.items : [];
       if (items.length === 0) {
         setErrorMessage(
-          'Không tìm thấy dòng học sinh vi phạm hoặc khen thưởng nào trong nội dung này. Vui lòng kiểm tra ảnh/văn bản rõ nét hơn.'
+          'Không tìm thấy dòng học sinh vắng, vi phạm hoặc khen thưởng nào trong nội dung này. Vui lòng kiểm tra ảnh/văn bản rõ nét hơn.'
         );
         return;
       }
@@ -259,6 +287,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
     const parsed = parsePastedScoreList(rawText, classStudents, {
       defaultKind,
       defaultDate,
+      defaultSession,
       defaultPoints,
       defaultReason,
     });
@@ -284,8 +313,23 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
   };
 
   const addBlankDraft = () => {
-    const fallbackKind: 'violation' | 'achievement' =
-      defaultKind === 'achievement' ? 'achievement' : 'violation';
+    const fallbackKind: ParsedScoreKind =
+      defaultKind === 'auto' ? 'violation' : defaultKind;
+    const defaultLabel =
+      fallbackKind === 'absent_excused'
+        ? 'Vắng học có phép'
+        : fallbackKind === 'absent_unexcused'
+        ? 'Vắng học không phép'
+        : fallbackKind === 'achievement'
+        ? 'Khen thưởng học tập / nề nếp'
+        : 'Vi phạm nề nếp';
+    const pts =
+      fallbackKind === 'absent_excused'
+        ? 0
+        : fallbackKind === 'absent_unexcused'
+        ? 10
+        : Math.max(1, Number(defaultPoints) || 2);
+
     setDrafts((prev) => [
       ...prev,
       {
@@ -295,28 +339,74 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
         rawStudentName: '',
         matchedStudentId: classStudents[0]?.id || '',
         date: defaultDate,
-        titleOrType:
-          defaultReason.trim() ||
-          (fallbackKind === 'achievement' ? 'Khen thưởng học tập / nề nếp' : 'Vi phạm nề nếp'),
-        content:
-          defaultReason.trim() ||
-          (fallbackKind === 'achievement' ? 'Khen thưởng học tập / nề nếp' : 'Vi phạm nề nếp'),
-        points: Math.max(1, Number(defaultPoints) || 2),
+        session: defaultSession,
+        titleOrType: defaultReason.trim() || defaultLabel,
+        content: defaultReason.trim() || defaultLabel,
+        points: pts,
         confidence: 'high',
       },
     ]);
   };
 
+  const handleChangeDraftKind = (row: ParsedScoreDraft, nextKind: ParsedScoreKind) => {
+    const nextPoints =
+      nextKind === 'absent_excused'
+        ? 0
+        : nextKind === 'absent_unexcused'
+        ? 10
+        : row.points === 0 || (row.kind === 'absent_unexcused' && row.points === 10)
+        ? Math.max(1, Number(defaultPoints) || 2)
+        : row.points;
+
+    const genericReasons = new Set([
+      '',
+      'Vi phạm nề nếp',
+      'Khen thưởng học tập / nề nếp',
+      'Vắng học có phép',
+      'Vắng học không phép',
+      'Vắng có phép',
+      'Vắng không phép',
+    ]);
+    const shouldReplaceReason = genericReasons.has(row.content.trim());
+    const nextReason = shouldReplaceReason
+      ? nextKind === 'absent_excused'
+        ? 'Vắng học có phép'
+        : nextKind === 'absent_unexcused'
+        ? 'Vắng học không phép'
+        : nextKind === 'achievement'
+        ? 'Khen thưởng học tập / nề nếp'
+        : 'Vi phạm nề nếp'
+      : row.content;
+
+    updateDraft(row.id, {
+      kind: nextKind,
+      points: nextPoints,
+      session: row.session || defaultSession,
+      content: nextReason,
+      titleOrType: nextReason.slice(0, 80),
+    });
+  };
+
   const applyDefaultsToAllDrafts = () => {
     setDrafts((prev) =>
-      prev.map((d) => ({
-        ...d,
-        date: defaultDate || d.date,
-        kind: defaultKind === 'auto' ? d.kind : defaultKind,
-        points: Math.max(1, Number(defaultPoints) || d.points),
-        content: defaultReason.trim() ? defaultReason.trim() : d.content,
-        titleOrType: defaultReason.trim() ? defaultReason.trim().slice(0, 80) : d.titleOrType,
-      }))
+      prev.map((d) => {
+        const nextKind: ParsedScoreKind = defaultKind === 'auto' ? d.kind : defaultKind;
+        const nextPoints =
+          nextKind === 'absent_excused'
+            ? 0
+            : nextKind === 'absent_unexcused'
+            ? 10
+            : Math.max(1, Number(defaultPoints) || d.points || 2);
+        return {
+          ...d,
+          date: defaultDate || d.date,
+          session: defaultSession,
+          kind: nextKind,
+          points: nextPoints,
+          content: defaultReason.trim() ? defaultReason.trim() : d.content,
+          titleOrType: defaultReason.trim() ? defaultReason.trim().slice(0, 80) : d.titleOrType,
+        };
+      })
     );
     setInfoMessage('Đã áp dụng các thông số mặc định cho toàn bộ danh sách xem trước.');
   };
@@ -326,6 +416,8 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
   const unmatchedSelectedCount = selectedDrafts.length - validSelectedDrafts.length;
   const violationsCount = validSelectedDrafts.filter((d) => d.kind === 'violation').length;
   const achievementsCount = validSelectedDrafts.filter((d) => d.kind === 'achievement').length;
+  const excusedCount = validSelectedDrafts.filter((d) => d.kind === 'absent_excused').length;
+  const unexcusedCount = validSelectedDrafts.filter((d) => d.kind === 'absent_unexcused').length;
 
   const handleSaveAll = async () => {
     setErrorMessage(null);
@@ -357,6 +449,8 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
 
       const violationPayloads: Omit<Violation, 'id' | 'createdAt'>[] = [];
       const achievementPayloads: Omit<Achievement, 'id' | 'createdAt'>[] = [];
+      const attendanceGroups = new Map<string, AttendanceRecord[]>();
+      const nowIso = new Date().toISOString();
 
       for (const item of validSelectedDrafts) {
         const st =
@@ -366,10 +460,34 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
 
         const effectiveClassId = st.classId || classInfo?.id || 'cls-11a2';
         const effectiveDate = item.date || defaultDate || new Date().toISOString().split('T')[0];
-        const pts = Math.max(1, Math.min(100, Math.round(Math.abs(Number(item.points) || 1))));
+        const effectiveSession: AttendanceSession = item.session || defaultSession || 'morning';
         const detail = item.content.trim() || item.titleOrType.trim();
 
-        if (item.kind === 'violation') {
+        if (item.kind === 'absent_excused' || item.kind === 'absent_unexcused') {
+          // Tự động điểm danh vào cột Điểm danh:
+          // - Vắng có phép ('excused'): 0 điểm (không trừ điểm)
+          // - Vắng không phép ('unexcused'): tự động trừ 10 điểm & ghi nhận QĐ 88 qua saveAttendanceForDate (không trừ trùng)
+          const attRecord: AttendanceRecord = {
+            id: `att-${effectiveDate}-${effectiveSession}-${st.id}`,
+            classId: effectiveClassId,
+            studentId: st.id,
+            date: effectiveDate,
+            session: effectiveSession,
+            status: item.kind === 'absent_excused' ? 'excused' : 'unexcused',
+            reason:
+              detail ||
+              (item.kind === 'absent_excused' ? 'Vắng học có phép' : 'Vắng học không phép'),
+            recordedBy: reporter,
+            updatedAt: nowIso,
+          };
+          const groupKey = `${effectiveDate}__${effectiveSession}`;
+          const existingList = attendanceGroups.get(groupKey) || [];
+          // Deduplicate same student in the same date + session
+          const filteredList = existingList.filter((r) => r.studentId !== st.id);
+          filteredList.push(attRecord);
+          attendanceGroups.set(groupKey, filteredList);
+        } else if (item.kind === 'violation') {
+          const pts = Math.max(1, Math.min(100, Math.round(Math.abs(Number(item.points) || 1))));
           violationPayloads.push({
             classId: effectiveClassId,
             studentId: st.id,
@@ -392,6 +510,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
             notifyParent: false,
           });
         } else {
+          const pts = Math.max(1, Math.min(100, Math.round(Math.abs(Number(item.points) || 1))));
           achievementPayloads.push({
             classId: effectiveClassId,
             category: 'Khác',
@@ -411,6 +530,14 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
         }
       }
 
+      // 1. Lưu điểm danh vắng có phép (0đ) & vắng không phép (-10đ tự động) theo từng ngày/buổi
+      for (const recordsForGroup of attendanceGroups.values()) {
+        if (recordsForGroup.length > 0) {
+          saveAttendanceForDate(recordsForGroup);
+        }
+      }
+
+      // 2. Lưu các lỗi vi phạm khác & khen thưởng
       if (violationPayloads.length > 0) {
         batchAddViolations(violationPayloads);
       }
@@ -507,7 +634,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
         {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
           {/* Default Settings Bar */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 p-3.5 rounded-2xl bg-[#F8FAFD] border border-slate-200">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 p-3.5 rounded-2xl bg-[#F8FAFD] border border-slate-200">
             <div className="space-y-1">
               <label className="block text-[11px] font-bold text-slate-600 uppercase">
                 Loại mặc định
@@ -517,9 +644,11 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                 onChange={(e) => setDefaultKind(e.target.value as any)}
                 className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#0B5ED7]"
               >
-                <option value="auto">Tự động nhận diện (+/-)</option>
+                <option value="auto">Tự động (+/- & Vắng CP/KP)</option>
                 <option value="violation">Vi phạm (Điểm trừ -)</option>
                 <option value="achievement">Khen thưởng (Điểm cộng +)</option>
+                <option value="absent_excused">Vắng có phép (0đ • Điểm danh)</option>
+                <option value="absent_unexcused">Vắng không phép (-10đ • Điểm danh)</option>
               </select>
             </div>
 
@@ -537,7 +666,21 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
 
             <div className="space-y-1">
               <label className="block text-[11px] font-bold text-slate-600 uppercase">
-                Điểm mặc định (nếu thiếu)
+                Buổi điểm danh
+              </label>
+              <select
+                value={defaultSession}
+                onChange={(e) => setDefaultSession(e.target.value as AttendanceSession)}
+                className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#0B5ED7]"
+              >
+                <option value="morning">Buổi Sáng</option>
+                <option value="afternoon">Buổi Chiều</option>
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-[11px] font-bold text-slate-600 uppercase">
+                Điểm mặc định (vi phạm/khen)
               </label>
               <input
                 type="number"
@@ -557,7 +700,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                 type="text"
                 value={defaultReason}
                 onChange={(e) => setDefaultReason(e.target.value)}
-                placeholder="VD: Đi học muộn / Phát biểu tốt..."
+                placeholder="VD: Vắng CP / Đi trễ..."
                 className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-xs font-medium text-slate-800 focus:outline-none focus:border-[#0B5ED7]"
               />
             </div>
@@ -610,7 +753,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                           Đã sẵn sàng quét ảnh bằng AI
                         </h4>
                         <p className="text-xs text-slate-600 mt-0.5">
-                          Hệ thống sẽ đọc toàn bộ danh sách tên học sinh, lỗi vi phạm / thành tích, ngày và số điểm từ ảnh rồi đối chiếu trực tiếp với danh sách lớp {classInfo?.name || '11A2'}.
+                          Hệ thống tự nhận diện <strong>vắng có phép (0đ)</strong>, <strong>vắng không phép (-10đ, tự điểm danh)</strong>, lỗi vi phạm và khen thưởng rồi đối chiếu với danh sách lớp {classInfo?.name || '11A2'}.
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center justify-center md:justify-start gap-2">
@@ -714,7 +857,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                   rows={6}
                   value={rawText}
                   onChange={(e) => setRawText(e.target.value)}
-                  placeholder={`Ví dụ (hỗ trợ nhiều kiểu ghi):\n1. Nguyễn Văn An - Đi học muộn -2đ - 12/12/2026\n2. Trần Thị Bình - Không mặc đồng phục -3đ\nĐi trễ (-2đ): Lê Minh Khang, Phạm Gia Huy\nKhen thưởng:\n- Võ Thị Mai +5đ Phát biểu xây dựng bài tích cực`}
+                  placeholder={`Ví dụ (hỗ trợ vắng CP/KP, vi phạm, khen thưởng):\nVắng có phép: Nguyễn Văn An, Trần Thị Bình\nVắng không phép: Lê Minh Khang\n1. Phạm Gia Huy - Đi học muộn -2đ - 12/12/2026\nKhen thưởng:\n- Võ Thị Mai +5đ Phát biểu xây dựng bài tích cực`}
                   className="w-full px-3.5 py-2.5 rounded-2xl bg-white border border-slate-300 text-xs font-medium text-slate-800 focus:outline-none focus:border-[#0B5ED7] focus:ring-2 focus:ring-blue-100 leading-relaxed"
                 />
               </div>
@@ -777,6 +920,12 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                     <UserCheck className="w-4 h-4 text-[#0B5ED7]" />
                     <span>Bảng Rà Soát Trước Khi Lưu ({drafts.length} dòng)</span>
                   </h4>
+                  <span className="px-2 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-sky-800 font-bold text-[11px]">
+                    Vắng CP (0đ): {excusedCount}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-orange-50 border border-orange-300 text-orange-800 font-bold text-[11px]">
+                    Vắng KP (-10đ): {unexcusedCount}
+                  </span>
                   <span className="px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-700 font-bold text-[11px]">
                     Vi phạm: {violationsCount}
                   </span>
@@ -826,11 +975,11 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                           className="rounded border-slate-300 cursor-pointer"
                         />
                       </th>
-                      <th className="p-2.5 min-w-[118px]">Loại</th>
+                      <th className="p-2.5 min-w-[175px]">Loại</th>
                       <th className="p-2.5 min-w-[200px]">Học sinh khớp (Lớp {classInfo?.name || '11A2'})</th>
                       <th className="p-2.5 min-w-[130px]">Ngày</th>
-                      <th className="p-2.5 min-w-[210px]">Nội dung vi phạm / thành tích</th>
-                      <th className="p-2.5 w-20 text-center">Điểm</th>
+                      <th className="p-2.5 min-w-[200px]">Lý do vắng / vi phạm / thành tích</th>
+                      <th className="p-2.5 w-24 text-center">Điểm</th>
                       <th className="p-2.5 w-10 text-center">Xóa</th>
                     </tr>
                   </thead>
@@ -857,33 +1006,47 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                             />
                           </td>
 
-                          <td className="p-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateDraft(row.id, {
-                                  kind: row.kind === 'violation' ? 'achievement' : 'violation',
-                                })
+                          <td className="p-2 space-y-1">
+                            <select
+                              value={row.kind}
+                              onChange={(e) =>
+                                handleChangeDraftKind(row, e.target.value as ParsedScoreKind)
                               }
-                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-bold text-[11px] border transition-colors cursor-pointer whitespace-nowrap ${
-                                row.kind === 'violation'
-                                  ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
-                                  : 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                              className={`w-full px-2 py-1.5 rounded-lg font-bold text-[11px] border focus:outline-none cursor-pointer ${
+                                row.kind === 'absent_excused'
+                                  ? 'bg-sky-50 border-sky-300 text-sky-800'
+                                  : row.kind === 'absent_unexcused'
+                                  ? 'bg-orange-50 border-orange-300 text-orange-800'
+                                  : row.kind === 'violation'
+                                  ? 'bg-rose-50 border-rose-200 text-rose-700'
+                                  : 'bg-emerald-50 border-emerald-200 text-emerald-700'
                               }`}
-                              title="Bấm để đổi giữa Vi phạm (-) và Khen thưởng (+)"
                             >
-                              {row.kind === 'violation' ? (
-                                <>
-                                  <AlertOctagon className="w-3.5 h-3.5" />
-                                  <span>Vi phạm (-)</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Star className="w-3.5 h-3.5" />
-                                  <span>Khen thưởng (+)</span>
-                                </>
-                              )}
-                            </button>
+                              <option value="absent_excused">Vắng có phép (0đ)</option>
+                              <option value="absent_unexcused">Vắng không phép (-10đ)</option>
+                              <option value="violation">Vi phạm (-)</option>
+                              <option value="achievement">Khen thưởng (+)</option>
+                            </select>
+                            {(row.kind === 'absent_excused' || row.kind === 'absent_unexcused') && (
+                              <div className="flex items-center gap-1">
+                                <select
+                                  value={row.session || defaultSession}
+                                  onChange={(e) =>
+                                    updateDraft(row.id, {
+                                      session: e.target.value as AttendanceSession,
+                                    })
+                                  }
+                                  className="px-1.5 py-0.5 rounded border border-slate-200 bg-white text-[10px] font-semibold text-slate-700 focus:outline-none"
+                                  title="Buổi ghi nhận vào cột Điểm danh"
+                                >
+                                  <option value="morning">Buổi Sáng</option>
+                                  <option value="afternoon">Buổi Chiều</option>
+                                </select>
+                                <span className="text-[10px] font-bold text-blue-700 whitespace-nowrap">
+                                  • Tự điểm danh
+                                </span>
+                              </div>
+                            )}
                           </td>
 
                           <td className="p-2 space-y-1">
@@ -934,33 +1097,53 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                                   titleOrType: e.target.value.slice(0, 80),
                                 })
                               }
-                              placeholder="Nội dung vi phạm / thành tích..."
+                              placeholder="Lý do vắng / nội dung vi phạm / thành tích..."
                               className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:border-[#0B5ED7]"
                             />
                           </td>
 
                           <td className="p-2">
-                            <div className="flex items-center justify-center gap-0.5">
-                              <span
-                                className={`font-black text-xs ${
-                                  row.kind === 'violation' ? 'text-rose-600' : 'text-emerald-600'
-                                }`}
-                              >
-                                {row.kind === 'violation' ? '-' : '+'}
-                              </span>
-                              <input
-                                type="number"
-                                min={1}
-                                max={100}
-                                value={row.points}
-                                onChange={(e) =>
-                                  updateDraft(row.id, {
-                                    points: Math.max(1, Math.min(100, Number(e.target.value) || 1)),
-                                  })
-                                }
-                                className="w-14 px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-center text-xs font-extrabold text-slate-900 focus:outline-none focus:border-[#0B5ED7]"
-                              />
-                            </div>
+                            {row.kind === 'absent_excused' ? (
+                              <div className="flex flex-col items-center justify-center text-center">
+                                <span className="px-2 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-sky-800 font-extrabold text-xs">
+                                  0đ
+                                </span>
+                                <span className="text-[10px] text-slate-500 font-medium mt-0.5 whitespace-nowrap">
+                                  Không trừ
+                                </span>
+                              </div>
+                            ) : row.kind === 'absent_unexcused' ? (
+                              <div className="flex flex-col items-center justify-center text-center">
+                                <span className="px-2 py-0.5 rounded-md bg-orange-50 border border-orange-300 text-rose-700 font-extrabold text-xs">
+                                  -10đ
+                                </span>
+                                <span className="text-[10px] text-orange-700 font-semibold mt-0.5 whitespace-nowrap">
+                                  Vắng KP
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="flex items-center justify-center gap-0.5">
+                                <span
+                                  className={`font-black text-xs ${
+                                    row.kind === 'violation' ? 'text-rose-600' : 'text-emerald-600'
+                                  }`}
+                                >
+                                  {row.kind === 'violation' ? '-' : '+'}
+                                </span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={100}
+                                  value={row.points}
+                                  onChange={(e) =>
+                                    updateDraft(row.id, {
+                                      points: Math.max(1, Math.min(100, Number(e.target.value) || 1)),
+                                    })
+                                  }
+                                  className="w-14 px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-center text-xs font-extrabold text-slate-900 focus:outline-none focus:border-[#0B5ED7]"
+                                />
+                              </div>
+                            )}
                           </td>
 
                           <td className="p-2 text-center">
@@ -988,11 +1171,11 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
           <div className="text-[11px] text-slate-600">
             {isOfficerUser ? (
               <span>
-                Báo cáo sẽ được gửi về mục <strong>Chờ GVCN duyệt</strong> của thầy {classInfo?.homeroomTeacher || 'Võ Văn Triết'}.
+                Vắng CP (0đ) & Vắng KP (-10đ) sẽ tự ghi vào cột <strong>Điểm danh</strong>; các báo cáo khác gửi về mục <strong>Chờ GVCN duyệt</strong>.
               </span>
             ) : (
               <span>
-                Điểm cộng/trừ sẽ được áp dụng ngay cho bảng xếp hạng và tự động đồng bộ lên đám mây.
+                Vắng CP (0đ) & Vắng KP (-10đ) sẽ tự cập nhật thẳng vào cột <strong>Điểm danh</strong>, áp dụng điểm ngay và đồng bộ lên đám mây.
               </span>
             )}
           </div>

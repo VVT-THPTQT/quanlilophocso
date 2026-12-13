@@ -4234,11 +4234,15 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
         rawText,
         defaultKind = "auto",
         defaultDate,
+        defaultSession = "morning",
         defaultPoints = 2,
         defaultReason = "",
         className = "11A2",
         students = [],
       } = req.body || {};
+
+      const safeDefaultSession: "morning" | "afternoon" =
+        defaultSession === "afternoon" ? "afternoon" : "morning";
 
       const isImageMode = mode === "image" || Boolean(imageBase64);
       const cleanText = typeof rawText === "string" ? rawText.trim() : "";
@@ -4282,26 +4286,31 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
         .join("\n");
 
       const systemInstruction = [
-        `Bạn là trợ lý trích xuất dữ liệu sổ theo dõi thi đua - nề nếp trường THPT Quốc Thái (Lớp ${className}).`,
-        "Nhiệm vụ: Đọc chính xác danh sách học sinh vi phạm (điểm trừ) hoặc khen thưởng (điểm cộng) từ hình ảnh chụp sổ/bảng/màn hình hoặc văn bản dán vào.",
+        `Bạn là trợ lý trích xuất dữ liệu sổ theo dõi thi đua - nề nếp và điểm danh trường THPT Quốc Thái (Lớp ${className}).`,
+        "Nhiệm vụ: Đọc chính xác danh sách học sinh từ hình ảnh chụp sổ/bảng/màn hình hoặc văn bản dán vào, bao gồm 4 loại:",
+        "- `absent_excused`: Học sinh vắng có phép (ký hiệu: P, CP, có phép, nghỉ phép, xin phép, ốm có đơn...). KHÔNG bị trừ điểm (`points` = 0).",
+        "- `absent_unexcused`: Học sinh vắng không phép (ký hiệu: K, KP, không phép, vắng KP, nghỉ không phép, trốn học, hoặc ghi vắng nhưng không có phép). Bị trừ 10 điểm (`points` = 10) và tự động điểm danh.",
+        "- `violation`: Các lỗi vi phạm nề nếp khác (đi trễ, không đồng phục, nói chuyện, thiếu bài, dùng điện thoại, dấu trừ '-'...).",
+        "- `achievement`: Khen thưởng / điểm cộng (phát biểu, điểm tốt, điểm 9/10, tích cực, giúp bạn, dấu cộng '+'...).",
         "Quy tắc bắt buộc:",
         "1. Chỉ trích xuất các dòng thực sự có trong ảnh hoặc văn bản đầu vào. Không tự bịa thêm học sinh.",
         "2. Đối chiếu tên học sinh với danh sách lớp chính thức bên dưới để điền đúng `matchedStudentId` (trùng khớp kể cả khi viết tắt, thiếu dấu hoặc chỉ ghi tên/tên đệm). Nếu không chắc chắn khớp em nào, để `matchedStudentId` là chuỗi rỗng \"\".",
-        `3. Nếu người dùng chọn loại mặc định là "${defaultKind}": khi là "violation" thì ưu tiên kind="violation"; khi là "achievement" thì ưu tiên kind="achievement"; khi là "auto" thì tự phân loại chính xác dựa vào ngữ cảnh (đi trễ, vắng, không đồng phục, nói chuyện, thiếu bài, dùng điện thoại, vi phạm, dấu trừ '-' => "violation"; phát biểu, điểm tốt, điểm 9/10, tích cực, khen thưởng, giúp bạn, dấu cộng '+' => "achievement").`,
+        `3. Nếu người dùng chọn loại mặc định là "${defaultKind}": khi là "auto" thì tự phân loại chính xác vào 1 trong 4 loại trên (ưu tiên phát hiện đúng vắng có phép -> "absent_excused" và vắng không phép -> "absent_unexcused" trước khi gán "violation"); nếu người dùng chọn cố định một loại khác "auto" thì ưu tiên dùng loại đó trừ khi ảnh/văn bản ghi rõ loại khác.`,
         `4. Định dạng ngày luôn là YYYY-MM-DD. Nếu trong ảnh/văn bản chỉ ghi ngày/tháng (ví dụ 12/12) thì dùng năm của ngày mặc định (${todayIso.slice(0, 4)}). Nếu không ghi ngày thì dùng "${todayIso}".`,
-        `5. Giá trị \`points\` luôn là số nguyên dương (ví dụ: 2, 3, 5, 10). Nếu không ghi rõ mức điểm thì dùng mặc định ${Math.max(1, Math.min(100, Number(defaultPoints) || 2))}.`,
-        "6. Nếu một dòng liệt kê nhiều học sinh cùng một lỗi hoặc thành tích (ví dụ: 'Đi trễ: An, Bình, Minh'), hãy tách thành từng bản ghi riêng cho mỗi học sinh.",
-        "7. Giữ ngôn ngữ tiếng Việt chuẩn, rõ ràng, súc tích.",
+        `5. Giá trị \`points\`: với \`absent_excused\` LUÔN là 0; với \`absent_unexcused\` LUÔN là 10; với \`violation\` và \`achievement\` là số nguyên dương (nếu không ghi rõ thì dùng mặc định ${Math.max(1, Math.min(100, Number(defaultPoints) || 2))}).`,
+        `6. Trường \`session\`: trả về "afternoon" nếu ảnh/văn bản ghi rõ buổi chiều (chiều, tiết chiều), còn lại trả về "${safeDefaultSession}".`,
+        "7. Nếu một dòng liệt kê nhiều học sinh cùng một lỗi, trạng thái vắng hoặc thành tích (ví dụ: 'Vắng CP: An, Bình' hoặc 'Vắng KP: Minh, Huy'), hãy tách thành từng bản ghi riêng cho mỗi học sinh.",
+        "8. Giữ ngôn ngữ tiếng Việt chuẩn, rõ ràng, súc tích.",
       ].join("\n");
 
       const userPrompt = [
         `DANH SÁCH HỌC SINH LỚP ${className} (${safeStudents.length} em):`,
         rosterLines || "(Chưa có danh sách lớp)",
         "",
-        `Ngữ cảnh mặc định: loại="${defaultKind}", ngày="${todayIso}", điểm mặc định=${defaultPoints}, ghi chú mặc định="${defaultReason}".`,
+        `Ngữ cảnh mặc định: loại="${defaultKind}", ngày="${todayIso}", buổi="${safeDefaultSession === "afternoon" ? "Buổi chiều" : "Buổi sáng"}", điểm mặc định=${defaultPoints}, ghi chú mặc định="${defaultReason}".`,
         isImageMode
-          ? "Hãy đọc kỹ toàn bộ nội dung trong ảnh đính kèm (cả chữ viết tay, bảng in, ảnh chụp tin nhắn Zalo/Excel) và trích xuất danh sách vi phạm / khen thưởng theo đúng schema JSON."
-          : `Hãy phân tích đoạn danh sách sau và trích xuất từng bản ghi vi phạm / khen thưởng theo đúng schema JSON:\n"""\n${cleanText.slice(0, 12000)}\n"""`,
+          ? "Hãy đọc kỹ toàn bộ nội dung trong ảnh đính kèm (cả chữ viết tay, bảng điểm danh, sổ đầu bài, ảnh chụp tin nhắn Zalo/Excel) và trích xuất đầy đủ danh sách vắng có phép, vắng không phép, vi phạm và khen thưởng theo đúng schema JSON."
+          : `Hãy phân tích đoạn danh sách sau và trích xuất từng bản ghi vắng có phép, vắng không phép, vi phạm hoặc khen thưởng theo đúng schema JSON:\n"""\n${cleanText.slice(0, 12000)}\n"""`,
       ].join("\n");
 
       const parts: any[] = [];
@@ -4333,7 +4342,7 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
         properties: {
           summary: {
             type: Type.STRING,
-            description: "Tóm tắt ngắn gọn 1 câu bằng tiếng Việt về những gì đọc được.",
+            description: "Tóm tắt ngắn gọn 1 câu bằng tiếng Việt về những gì đọc được (gồm số vắng CP/KP, vi phạm, khen thưởng).",
           },
           items: {
             type: Type.ARRAY,
@@ -4342,7 +4351,8 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
               properties: {
                 kind: {
                   type: Type.STRING,
-                  description: "Chỉ nhận 'violation' (vi phạm/điểm trừ) hoặc 'achievement' (khen thưởng/điểm cộng).",
+                  description:
+                    "Chỉ nhận 1 trong 4 giá trị: 'absent_excused' (vắng có phép, 0đ), 'absent_unexcused' (vắng không phép, trừ 10đ), 'violation' (vi phạm khác/điểm trừ), hoặc 'achievement' (khen thưởng/điểm cộng).",
                 },
                 rawStudentName: {
                   type: Type.STRING,
@@ -4356,17 +4366,21 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
                   type: Type.STRING,
                   description: "Ngày xảy ra định dạng YYYY-MM-DD.",
                 },
+                session: {
+                  type: Type.STRING,
+                  description: "Buổi học cho điểm danh: 'morning' (Buổi sáng) hoặc 'afternoon' (Buổi chiều).",
+                },
                 titleOrType: {
                   type: Type.STRING,
-                  description: "Loại vi phạm ngắn gọn hoặc tên thành tích/khen thưởng.",
+                  description: "Loại ngắn gọn (VD: Vắng có phép, Vắng không phép, Đi trễ, Phát biểu tốt).",
                 },
                 content: {
                   type: Type.STRING,
-                  description: "Nội dung chi tiết vi phạm hoặc lý do khen thưởng.",
+                  description: "Nội dung chi tiết lý do vắng, vi phạm hoặc khen thưởng.",
                 },
                 points: {
                   type: Type.INTEGER,
-                  description: "Số điểm cộng hoặc điểm trừ (luôn là số nguyên dương).",
+                  description: "Số điểm: 0 cho absent_excused, 10 cho absent_unexcused, số nguyên dương cho violation/achievement.",
                 },
                 confidence: {
                   type: Type.STRING,
@@ -4422,22 +4436,76 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
         .slice(0, 150)
         .map((it: any) => {
           const rawKind = String(it.kind || "").toLowerCase().trim();
-          const kind: "violation" | "achievement" =
-            rawKind === "achievement" || rawKind === "khen thưởng" || rawKind === "bonus"
-              ? "achievement"
-              : rawKind === "violation" || rawKind === "vi phạm"
-              ? "violation"
-              : defaultKind === "achievement"
-              ? "achievement"
-              : "violation";
+          const combinedText = `${it.titleOrType || ""} ${it.content || ""}`
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .replace(/[đĐ]/g, "d")
+            .toLowerCase();
+
+          let kind: "violation" | "achievement" | "absent_excused" | "absent_unexcused";
+          if (
+            rawKind === "absent_excused" ||
+            rawKind === "excused" ||
+            rawKind.includes("co phep") ||
+            rawKind === "cp"
+          ) {
+            kind = "absent_excused";
+          } else if (
+            rawKind === "absent_unexcused" ||
+            rawKind === "unexcused" ||
+            rawKind.includes("khong phep") ||
+            rawKind === "kp"
+          ) {
+            kind = "absent_unexcused";
+          } else if (rawKind === "achievement" || rawKind === "khen thưởng" || rawKind === "bonus") {
+            kind = "achievement";
+          } else if (rawKind === "violation" || rawKind === "vi phạm") {
+            // Safeguard: if AI returned violation but content clearly says vắng có phép / không phép
+            if (/(vang|nghi).{0,12}(co phep|xin phep|\bcp\b|\(p\))|\bco phep\b/.test(combinedText)) {
+              kind = "absent_excused";
+            } else if (/(vang|nghi).{0,12}(khong phep|\bkp\b|\(k\))|\bkhong phep\b/.test(combinedText)) {
+              kind = "absent_unexcused";
+            } else {
+              kind = "violation";
+            }
+          } else if (
+            defaultKind === "achievement" ||
+            defaultKind === "absent_excused" ||
+            defaultKind === "absent_unexcused"
+          ) {
+            kind = defaultKind;
+          } else {
+            kind = "violation";
+          }
 
           const dateVal =
             typeof it.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(it.date.trim())
               ? it.date.trim()
               : todayIso;
 
-          const pts = Math.max(1, Math.min(100, Math.round(Math.abs(Number(it.points) || Number(defaultPoints) || 2))));
-          const titleOrType = String(it.titleOrType || "").trim() || (kind === "achievement" ? "Khen thưởng nề nếp / học tập" : "Vi phạm nề nếp");
+          const itemSession: "morning" | "afternoon" =
+            String(it.session || "").toLowerCase().trim() === "afternoon" ||
+            combinedText.includes("buoi chieu")
+              ? "afternoon"
+              : safeDefaultSession;
+
+          const pts =
+            kind === "absent_excused"
+              ? 0
+              : kind === "absent_unexcused"
+              ? 10
+              : Math.max(1, Math.min(100, Math.round(Math.abs(Number(it.points) || Number(defaultPoints) || 2))));
+
+          const defaultTitle =
+            kind === "absent_excused"
+              ? "Vắng có phép"
+              : kind === "absent_unexcused"
+              ? "Vắng không phép"
+              : kind === "achievement"
+              ? "Khen thưởng nề nếp / học tập"
+              : "Vi phạm nề nếp";
+
+          const titleOrType = String(it.titleOrType || "").trim() || defaultTitle;
           const content = String(it.content || "").trim() || defaultReason || titleOrType;
           const conf = String(it.confidence || "medium").toLowerCase();
 
@@ -4446,6 +4514,7 @@ export async function createApp(options?: { skipVite?: boolean; skipListen?: boo
             rawStudentName: String(it.rawStudentName || "").trim(),
             matchedStudentId: String(it.matchedStudentId || "").trim(),
             date: dateVal,
+            session: itemSession,
             titleOrType,
             content,
             points: pts,
