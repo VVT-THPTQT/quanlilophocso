@@ -7,6 +7,10 @@ import { getCommonDateOptions, PRESET_PENALTY_OPTIONS } from '../../utils/scoreD
 import { MediaUploader } from '../common/MediaUploader';
 import { StudentMultiSelector } from '../common/StudentMultiSelector';
 import { StorageService } from '../../services/storage';
+import {
+  findDuplicateViolationsForStudents,
+  formatDateShortVN,
+} from '../../utils/duplicateViolationDetector';
 
 interface ViolationModalProps {
   isOpen: boolean;
@@ -23,7 +27,19 @@ export const ViolationModal: React.FC<ViolationModalProps> = ({
   initialViolation,
   onSwitchToAchievement,
 }) => {
-  const { students, allStudents, classInfo, addViolation, batchAddViolations, updateViolation, deleteViolation, currentUser, activeRole } = useApp();
+  const {
+    students,
+    allStudents,
+    classInfo,
+    violations,
+    competitionLogs,
+    addViolation,
+    batchAddViolations,
+    updateViolation,
+    deleteViolation,
+    currentUser,
+    activeRole,
+  } = useApp();
 
   const isOfficerUser =
     currentUser?.role === 'CANBOLOP' ||
@@ -71,6 +87,7 @@ export const ViolationModal: React.FC<ViolationModalProps> = ({
   const [note, setNote] = useState('');
   const [proofImageUrl, setProofImageUrl] = useState<string | null>(null);
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
+  const [showDuplicateConfirm, setShowDuplicateConfirm] = useState(false);
 
   const prevOpenRef = useRef(false);
   const prevInitialVioIdRef = useRef<string | undefined>(undefined);
@@ -102,6 +119,7 @@ export const ViolationModal: React.FC<ViolationModalProps> = ({
         setNote(initialViolation.note || '');
         setProofImageUrl(initialViolation.proofImageUrl || null);
         setIsConfirmingDelete(false);
+        setShowDuplicateConfirm(false);
       } else {
         setSelectionMode('multiple');
         const firstId = defaultStudentId || targetClassStudents[0]?.id || '';
@@ -116,6 +134,7 @@ export const ViolationModal: React.FC<ViolationModalProps> = ({
         setNote('');
         setProofImageUrl(null);
         setIsConfirmingDelete(false);
+        setShowDuplicateConfirm(false);
       }
     }
   }, [initialViolation?.id, isOpen, defaultStudentId]);
@@ -169,8 +188,47 @@ export const ViolationModal: React.FC<ViolationModalProps> = ({
     if (!content) setContent(item.label);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const targetStudentsForCheck = useMemo(() => {
+    if (isEditMode || selectionMode === 'single') {
+      const st =
+        targetClassStudents.find((s) => s.id === studentId) ||
+        allStudents.find((s) => s.id === studentId);
+      return st ? [st] : [];
+    }
+    return selectedStudentIds
+      .map((sid) => targetClassStudents.find((s) => s.id === sid) || allStudents.find((s) => s.id === sid))
+      .filter((s): s is NonNullable<typeof s> => Boolean(s));
+  }, [isEditMode, selectionMode, studentId, selectedStudentIds, targetClassStudents, allStudents]);
+
+  const duplicateMatches = useMemo(() => {
+    const effectiveDate = date || new Date().toISOString().split('T')[0];
+    return findDuplicateViolationsForStudents({
+      targetStudents: targetStudentsForCheck,
+      date: effectiveDate,
+      type,
+      content: content.trim() || type,
+      existingViolations: violations || [],
+      existingCompetitionLogs: competitionLogs || [],
+      excludeViolationId: initialViolation?.id,
+    });
+  }, [targetStudentsForCheck, date, type, content, violations, competitionLogs, initialViolation?.id]);
+
+  // Reset confirmation panel whenever key inputs change
+  useEffect(() => {
+    setShowDuplicateConfirm(false);
+  }, [date, type, content, studentId, selectedStudentIds, selectionMode]);
+
+  const duplicateStudentIdSet = useMemo(
+    () => new Set(duplicateMatches.map((m) => m.studentId)),
+    [duplicateMatches]
+  );
+
+  const nonDuplicateSelectedIds = useMemo(
+    () => selectedStudentIds.filter((id) => !duplicateStudentIdSet.has(id)),
+    [selectedStudentIds, duplicateStudentIdSet]
+  );
+
+  const performSave = (skipIds?: Set<string>) => {
     const reporter = isOfficerUser
       ? `${officerRoleLabel}: ${currentUser?.fullName || 'Cán bộ lớp'}`
       : currentUser?.fullName || classInfo?.homeroomTeacher || 'GVCN';
@@ -209,19 +267,24 @@ export const ViolationModal: React.FC<ViolationModalProps> = ({
         updatedAt: new Date().toISOString(),
       });
       StorageService.pushToCloudServer().catch(() => {});
+      setShowDuplicateConfirm(false);
       onClose();
       return;
     }
 
     // 2. Chế độ chọn nhiều học sinh cùng vi phạm một lỗi
     if (selectionMode === 'multiple') {
-      if (selectedStudentIds.length === 0) {
-        alert('Vui lòng chọn ít nhất một học sinh vi phạm!');
+      const idsToSave = skipIds
+        ? selectedStudentIds.filter((sid) => !skipIds.has(sid))
+        : selectedStudentIds;
+
+      if (idsToSave.length === 0) {
+        setShowDuplicateConfirm(false);
         return;
       }
 
       const itemsToBatch: Omit<Violation, 'id' | 'createdAt'>[] = [];
-      selectedStudentIds.forEach((sid) => {
+      idsToSave.forEach((sid) => {
         const st = targetClassStudents.find((s) => s.id === sid) || allStudents.find((s) => s.id === sid);
         if (!st) return;
         const effectiveClassId = st.classId || classInfo?.id || 'cls-11a2';
@@ -248,8 +311,11 @@ export const ViolationModal: React.FC<ViolationModalProps> = ({
         });
       });
 
-      batchAddViolations(itemsToBatch);
-      StorageService.pushToCloudServer().catch(() => {});
+      if (itemsToBatch.length > 0) {
+        batchAddViolations(itemsToBatch);
+        StorageService.pushToCloudServer().catch(() => {});
+      }
+      setShowDuplicateConfirm(false);
       onClose();
       return;
     }
@@ -284,7 +350,23 @@ export const ViolationModal: React.FC<ViolationModalProps> = ({
     });
 
     StorageService.pushToCloudServer().catch(() => {});
+    setShowDuplicateConfirm(false);
     onClose();
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isEditMode && selectionMode === 'multiple' && selectedStudentIds.length === 0) {
+      return;
+    }
+
+    // Chặn lưu nhầm nếu học sinh đã có lỗi giống nhau trong cùng ngày
+    if (duplicateMatches.length > 0 && !showDuplicateConfirm) {
+      setShowDuplicateConfirm(true);
+      return;
+    }
+
+    performSave();
   };
 
   const handleDelete = () => {
@@ -607,6 +689,101 @@ export const ViolationModal: React.FC<ViolationModalProps> = ({
               <span>Gửi thông báo tới Sổ liên lạc điện tử của Phụ huynh</span>
             </div>
           </label>
+
+          {/* Cảnh báo trùng lỗi cùng ngày (tức thì & xác nhận khi bấm Lưu) */}
+          {duplicateMatches.length > 0 && (
+            <div
+              className={`p-4 rounded-2xl border-2 space-y-2.5 animate-fade-in ${
+                showDuplicateConfirm
+                  ? 'bg-rose-50 border-rose-400 text-rose-950 shadow-md'
+                  : 'bg-amber-50 border-amber-300 text-amber-950'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle
+                    className={`w-5 h-5 shrink-0 mt-0.5 ${
+                      showDuplicateConfirm ? 'text-rose-600' : 'text-amber-600'
+                    }`}
+                  />
+                  <div>
+                    <p className="font-black text-xs uppercase tracking-wide">
+                      {showDuplicateConfirm
+                        ? `Cảnh báo nhập nhầm: Phát hiện ${duplicateMatches.length} học sinh bị trùng lỗi trong ngày ${formatDateShortVN(date)}!`
+                        : `Cảnh báo trùng lỗi cùng ngày (${formatDateShortVN(date)})`}
+                    </p>
+                    <p className="text-[11px] mt-0.5 leading-relaxed opacity-90">
+                      Học sinh dưới đây đã được ghi nhận lỗi tương tự trong cùng ngày. Thầy/Cô vui lòng kiểm tra lại để tránh nhập nhầm 2 lần:
+                    </p>
+                  </div>
+                </div>
+
+                {!isEditMode && selectionMode === 'multiple' && !showDuplicateConfirm && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedStudentIds(nonDuplicateSelectedIds)}
+                    className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] whitespace-nowrap cursor-pointer shrink-0 shadow-2xs"
+                  >
+                    Bỏ chọn {duplicateMatches.length} HS trùng
+                  </button>
+                )}
+              </div>
+
+              <ul className="space-y-1 max-h-28 overflow-y-auto pl-1">
+                {duplicateMatches.map((m) => (
+                  <li
+                    key={`${m.studentId}_${m.existingId}`}
+                    className="text-[11px] bg-white/80 border border-amber-200/80 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <strong className="text-slate-900">{m.studentName}</strong>
+                      <span className="text-slate-600"> — Đã có lỗi: </span>
+                      <span className="font-bold text-rose-700">“{m.existingContent}”</span>
+                      {m.existingReporter && (
+                        <span className="text-slate-500"> ({m.existingReporter})</span>
+                      )}
+                    </div>
+                    <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 font-black text-[10px] shrink-0">
+                      -{m.existingPoints}đ
+                    </span>
+                  </li>
+                ))}
+              </ul>
+
+              {showDuplicateConfirm && (
+                <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-rose-200">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDuplicateConfirm(false);
+                      onClose();
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs cursor-pointer shadow-xs"
+                  >
+                    Hủy bỏ (Không lưu vì nhập nhầm)
+                  </button>
+
+                  {!isEditMode && selectionMode === 'multiple' && nonDuplicateSelectedIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => performSave(duplicateStudentIdSet)}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs cursor-pointer shadow-xs"
+                    >
+                      Bỏ {duplicateMatches.length} HS trùng, chỉ lưu {nonDuplicateSelectedIds.length} HS mới
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => performSave()}
+                    className="px-3 py-2 rounded-xl bg-white hover:bg-rose-50 border border-rose-300 text-rose-800 font-bold text-xs cursor-pointer"
+                  >
+                    Vẫn lưu thêm lần 2 (Không nhầm)
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Confirmation Box if Delete clicked */}
           {isConfirmingDelete && (

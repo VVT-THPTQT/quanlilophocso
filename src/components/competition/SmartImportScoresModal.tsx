@@ -12,6 +12,10 @@ import {
   parsePastedScoreList,
 } from '../../utils/smartScoreParser';
 import {
+  findDuplicateDraftViolations,
+  formatDateShortVN,
+} from '../../utils/duplicateViolationDetector';
+import {
   X,
   Camera,
   Upload,
@@ -49,6 +53,8 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
     classInfo,
     currentUser,
     activeRole,
+    violations,
+    competitionLogs,
     batchAddViolations,
     batchAddAchievements,
     saveAttendanceForDate,
@@ -80,6 +86,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<ParsedScoreDraft[]>([]);
+  const [showDuplicateConfirm, setShowDuplicateConfirm] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -100,8 +107,26 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
       setDefaultKind(initialKind);
       setErrorMessage(null);
       setInfoMessage(null);
+      setShowDuplicateConfirm(false);
     }
   }, [isOpen, initialMode, initialKind]);
+
+  // Reset duplicate confirm prompt whenever user edits drafts
+  useEffect(() => {
+    setShowDuplicateConfirm(false);
+  }, [drafts]);
+
+  // Detect duplicate violations on the same day (vs saved records AND within current batch)
+  const duplicateDraftMap = useMemo(
+    () =>
+      findDuplicateDraftViolations({
+        drafts,
+        students: classStudents,
+        existingViolations: violations || [],
+        existingCompetitionLogs: competitionLogs || [],
+      }),
+    [drafts, classStudents, violations, competitionLogs]
+  );
 
   // Support Ctrl+V pasting a screenshot directly while modal is open in image mode
   useEffect(() => {
@@ -513,8 +538,18 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
   const excusedCount = validSelectedDrafts.filter((d) => d.kind === 'absent_excused').length;
   const unexcusedCount = validSelectedDrafts.filter((d) => d.kind === 'absent_unexcused').length;
   const neutralCount = drafts.filter((d) => d.kind === 'neutral').length;
+  const selectedDuplicateDrafts = validSelectedDrafts.filter((d) => duplicateDraftMap.has(d.id));
+  const nonDuplicateValidDrafts = validSelectedDrafts.filter((d) => !duplicateDraftMap.has(d.id));
 
-  const handleSaveAll = async () => {
+  const handleUncheckDuplicateDrafts = () => {
+    setDrafts((prev) =>
+      prev.map((d) => (duplicateDraftMap.has(d.id) ? { ...d, selected: false } : d))
+    );
+    setShowDuplicateConfirm(false);
+    setInfoMessage('Đã bỏ tích toàn bộ các dòng vi phạm trùng lặp trong cùng ngày.');
+  };
+
+  const handleSaveAll = async (options?: { skipDuplicateIds?: Set<string>; forceSave?: boolean }) => {
     setErrorMessage(null);
 
     if (!isOfficerUser && !canCurrentUserEditScores) {
@@ -536,6 +571,26 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
       return;
     }
 
+    if (
+      !options?.forceSave &&
+      !options?.skipDuplicateIds &&
+      selectedDuplicateDrafts.length > 0
+    ) {
+      setShowDuplicateConfirm(true);
+      return;
+    }
+
+    const draftsToSave = options?.skipDuplicateIds
+      ? validSelectedDrafts.filter((d) => !options.skipDuplicateIds!.has(d.id))
+      : validSelectedDrafts;
+
+    if (draftsToSave.length === 0) {
+      setShowDuplicateConfirm(false);
+      setErrorMessage('Không còn dòng mới nào để lưu sau khi bỏ các dòng vi phạm bị trùng.');
+      return;
+    }
+
+    setShowDuplicateConfirm(false);
     setIsSaving(true);
     try {
       const reporter = isOfficerUser
@@ -547,7 +602,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
       const attendanceGroups = new Map<string, AttendanceRecord[]>();
       const nowIso = new Date().toISOString();
 
-      for (const item of validSelectedDrafts) {
+      for (const item of draftsToSave) {
         const st =
           classStudents.find((s) => s.id === item.matchedStudentId) ||
           allStudents.find((s) => s.id === item.matchedStudentId);
@@ -1113,9 +1168,25 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                       Cần chọn tên HS: {unmatchedSelectedCount}
                     </span>
                   )}
+                  {selectedDuplicateDrafts.length > 0 && (
+                    <span className="px-2 py-0.5 rounded-md bg-rose-100 border border-rose-400 text-rose-900 font-extrabold text-[11px]">
+                      ⚠️ Trùng lỗi cùng ngày: {selectedDuplicateDrafts.length}
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {selectedDuplicateDrafts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleUncheckDuplicateDrafts}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-950 font-bold text-[11px] cursor-pointer"
+                      title="Bỏ tích các dòng vi phạm đã được nhập trước đó trong cùng ngày"
+                    >
+                      <AlertTriangle className="w-3 h-3" />
+                      <span>Bỏ tích {selectedDuplicateDrafts.length} dòng trùng</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={applyDefaultsToAllDrafts}
@@ -1135,6 +1206,22 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                   </button>
                 </div>
               </div>
+
+              {selectedDuplicateDrafts.length > 0 && (
+                <div className="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-extrabold text-amber-950">
+                        Phát hiện {selectedDuplicateDrafts.length} dòng vi phạm trùng lỗi trong cùng ngày!
+                      </p>
+                      <p className="text-[11px] text-amber-900 mt-0.5">
+                        Các dòng tô nền đỏ nhạt bên dưới đã có cùng học sinh và cùng lỗi trong ngày (đã lưu trên hệ thống hoặc lặp 2 lần trong danh sách đang nhập). Thầy/Cô có thể bấm <strong>Bỏ tích dòng trùng</strong> để tránh trừ điểm 2 lần.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
                 <table className="w-full text-left border-collapse text-xs">
@@ -1171,12 +1258,16 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                     {drafts.map((row) => {
                       const isNeutral = row.kind === 'neutral';
                       const isUnmatched = row.selected && !isNeutral && !row.matchedStudentId;
+                      const dupInfo = duplicateDraftMap.get(row.id);
+                      const isSelectedDuplicate = Boolean(dupInfo && row.selected && !isNeutral);
                       return (
                         <tr
                           key={row.id}
                           className={`${
                             isUnmatched
                               ? 'bg-amber-50/70'
+                              : isSelectedDuplicate
+                              ? 'bg-rose-50/80'
                               : isNeutral || !row.selected
                               ? 'opacity-65 bg-slate-50/70'
                               : 'hover:bg-slate-50/80'
@@ -1281,7 +1372,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                             />
                           </td>
 
-                          <td className="p-2">
+                          <td className="p-2 space-y-1">
                             <input
                               type="text"
                               value={row.content}
@@ -1292,8 +1383,27 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
                                 })
                               }
                               placeholder="Lý do vắng / nội dung vi phạm / thành tích..."
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:border-[#0B5ED7]"
+                              className={`w-full px-2.5 py-1.5 rounded-lg border bg-white text-xs font-medium text-slate-800 focus:outline-none focus:border-[#0B5ED7] ${
+                                isSelectedDuplicate ? 'border-rose-400' : 'border-slate-300'
+                              }`}
                             />
+                            {dupInfo && (
+                              <div className="flex flex-wrap items-center justify-between gap-1 px-2 py-1 rounded-md bg-rose-100/90 border border-rose-300 text-[10px] text-rose-900 font-semibold leading-snug">
+                                <span>
+                                  ⚠️ Trùng lỗi ngày {formatDateShortVN(dupInfo.date)}:{' '}
+                                  <strong>{dupInfo.existingContent}</strong> (-{dupInfo.existingPoints}đ)
+                                </span>
+                                {row.selected && (
+                                  <button
+                                    type="button"
+                                    onClick={() => updateDraft(row.id, { selected: false })}
+                                    className="px-1.5 py-0.5 rounded bg-white border border-rose-300 text-rose-800 hover:bg-rose-50 font-bold cursor-pointer shrink-0"
+                                  >
+                                    Bỏ dòng này
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </td>
 
                           <td className="p-2">
@@ -1369,6 +1479,65 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
           )}
         </div>
 
+        {/* Confirmation Banner when trying to save duplicate violations */}
+        {showDuplicateConfirm && selectedDuplicateDrafts.length > 0 && (
+          <div className="px-5 py-3.5 bg-rose-50 border-t-2 border-rose-400 shrink-0 space-y-2.5">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+              <div className="space-y-1 flex-1 min-w-0">
+                <p className="text-xs sm:text-sm font-extrabold text-rose-900">
+                  Cảnh báo nhập nhầm: Có {selectedDuplicateDrafts.length} dòng vi phạm trùng lỗi trong cùng ngày!
+                </p>
+                <p className="text-[11px] text-rose-800">
+                  Các học sinh sau đã được ghi nhận cùng lỗi trong ngày đó — nếu lưu tiếp sẽ bị trừ điểm 2 lần:
+                </p>
+                <ul className="space-y-0.5 max-h-24 overflow-y-auto text-[11px] text-rose-900 bg-white/80 rounded-xl p-2 border border-rose-200">
+                  {selectedDuplicateDrafts.map((d) => {
+                    const m = duplicateDraftMap.get(d.id);
+                    if (!m) return null;
+                    return (
+                      <li key={d.id}>
+                        • <strong>{m.studentName}</strong> ({formatDateShortVN(m.date)}): {m.existingContent} (-{m.existingPoints}đ)
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowDuplicateConfirm(false)}
+                className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-bold text-xs cursor-pointer"
+              >
+                Hủy bỏ (Kiểm tra lại)
+              </button>
+              {nonDuplicateValidDrafts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleSaveAll({
+                      skipDuplicateIds: new Set(selectedDuplicateDrafts.map((d) => d.id)),
+                    })
+                  }
+                  disabled={isSaving}
+                  className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs cursor-pointer shadow-xs"
+                >
+                  Bỏ {selectedDuplicateDrafts.length} dòng trùng, chỉ lưu {nonDuplicateValidDrafts.length} dòng mới
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleSaveAll({ forceSave: true })}
+                disabled={isSaving}
+                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs cursor-pointer"
+              >
+                Vẫn lưu tất cả (Không nhầm)
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Sticky Footer */}
         <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="text-[11px] text-slate-600">
@@ -1393,7 +1562,7 @@ export const SmartImportScoresModal: React.FC<SmartImportScoresModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={handleSaveAll}
+              onClick={() => handleSaveAll()}
               disabled={isSaving || validSelectedDrafts.length === 0 || unmatchedSelectedCount > 0}
               className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shadow-sm transition-all active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >

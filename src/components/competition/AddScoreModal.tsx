@@ -25,6 +25,10 @@ import { getCommonDateOptions, PRESET_BONUS_OPTIONS, PRESET_PENALTY_OPTIONS } fr
 import { sortRecordsByEventDate } from '../../utils/dateSort';
 import { StudentMultiSelector } from '../common/StudentMultiSelector';
 import { StorageService } from '../../services/storage';
+import {
+  findDuplicateViolationsForStudents,
+  formatDateShortVN,
+} from '../../utils/duplicateViolationDetector';
 
 interface AddScoreModalProps {
   isOpen: boolean;
@@ -50,6 +54,7 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
     batchAddViolations,
     addAchievement,
     batchAddAchievements,
+    violations,
     competitionLogs,
     currentUser,
     activeRole,
@@ -82,6 +87,7 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
   const [customPoints, setCustomPoints] = useState<number>(2);
   const [note, setNote] = useState('');
   const [showRecentLogs, setShowRecentLogs] = useState(false);
+  const [showDuplicateConfirm, setShowDuplicateConfirm] = useState(false);
 
   const prevOpenRef = useRef(false);
   const prevInitialLogIdRef = useRef<string | undefined>(undefined);
@@ -206,13 +212,58 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
     onClose();
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!customTitle.trim()) {
-      alert('Vui lòng chọn tiêu chí hoặc nhập nội dung thi đua!');
-      return;
+  const targetStudentsForDupCheck = useMemo(() => {
+    if (scoreType !== 'penalty') return [];
+    if (isEditMode || targetType === 'individual') {
+      const st = students.find((s) => s.id === selectedStudentId);
+      return st ? [st] : [];
     }
+    if (targetType === 'multiple') {
+      return selectedStudentIds
+        .map((sid) => students.find((s) => s.id === sid))
+        .filter((s): s is NonNullable<typeof s> => Boolean(s));
+    }
+    return students.filter((s) => s.group === selectedGroup);
+  }, [scoreType, isEditMode, targetType, selectedStudentId, selectedStudentIds, selectedGroup, students]);
 
+  const duplicateMatches = useMemo(() => {
+    if (scoreType !== 'penalty') return [];
+    const effectiveDate = date || new Date().toISOString().split('T')[0];
+    return findDuplicateViolationsForStudents({
+      targetStudents: targetStudentsForDupCheck,
+      date: effectiveDate,
+      type: customTitle,
+      content: note.trim() || customTitle,
+      existingViolations: violations || [],
+      existingCompetitionLogs: competitionLogs || [],
+      excludeCompetitionLogId: currentEditingLog?.id,
+    });
+  }, [
+    scoreType,
+    targetStudentsForDupCheck,
+    date,
+    customTitle,
+    note,
+    violations,
+    competitionLogs,
+    currentEditingLog?.id,
+  ]);
+
+  useEffect(() => {
+    setShowDuplicateConfirm(false);
+  }, [isOpen, scoreType, date, customTitle, note, targetType, selectedStudentId, selectedStudentIds, selectedGroup]);
+
+  const duplicateStudentIdSet = useMemo(
+    () => new Set(duplicateMatches.map((m) => m.studentId)),
+    [duplicateMatches]
+  );
+
+  const nonDuplicateTargetCount = useMemo(
+    () => targetStudentsForDupCheck.filter((s) => !duplicateStudentIdSet.has(s.id)).length,
+    [targetStudentsForDupCheck, duplicateStudentIdSet]
+  );
+
+  const performSubmit = (skipIds?: Set<string>) => {
     const effectiveDate = date || new Date().toISOString().split('T')[0];
     const finalPoints = scoreType === 'bonus' ? Math.abs(customPoints) : -Math.abs(customPoints);
 
@@ -235,6 +286,7 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
       };
 
       updateCompetitionScore(updated);
+      setShowDuplicateConfirm(false);
       onClose();
       return;
     }
@@ -243,15 +295,19 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
     if (isOfficerUser) {
       const reporter = `${officerRoleLabel}: ${currentUser?.fullName || 'Cán bộ lớp'}`;
       const absPoints = Math.abs(customPoints);
-      const targetStudentsList =
+      let targetStudentsList =
         targetType === 'multiple'
           ? selectedStudentIds.map((sid) => students.find((s) => s.id === sid)).filter(Boolean)
           : targetType === 'individual'
           ? [students.find((s) => s.id === selectedStudentId)].filter(Boolean)
           : students.filter((s) => s.group === selectedGroup);
 
+      if (skipIds) {
+        targetStudentsList = targetStudentsList.filter((st) => st && !skipIds.has(st.id));
+      }
+
       if (targetStudentsList.length === 0) {
-        alert('Vui lòng chọn ít nhất một học sinh!');
+        setShowDuplicateConfirm(false);
         return;
       }
 
@@ -336,18 +392,22 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
       }
 
       StorageService.pushToCloudServer().catch(() => {});
+      setShowDuplicateConfirm(false);
       onClose();
       return;
     }
 
     // THÊM MỚI ĐIỂM (DÀNH CHO GVCN / ADMIN)
     if (targetType === 'multiple') {
-      if (selectedStudentIds.length === 0) {
-        alert('Vui lòng chọn ít nhất một học sinh!');
+      const idsToSave = skipIds
+        ? selectedStudentIds.filter((sid) => !skipIds.has(sid))
+        : selectedStudentIds;
+      if (idsToSave.length === 0) {
+        setShowDuplicateConfirm(false);
         return;
       }
       const logsToBatch: (Omit<CompetitionLog, 'id' | 'createdAt'>)[] = [];
-      selectedStudentIds.forEach((sid) => {
+      idsToSave.forEach((sid) => {
         const student = students.find((s) => s.id === sid);
         if (!student) return;
         logsToBatch.push({
@@ -364,7 +424,10 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
           note,
         });
       });
-      batchAddCompetitionScores(logsToBatch);
+      if (logsToBatch.length > 0) {
+        batchAddCompetitionScores(logsToBatch);
+      }
+      setShowDuplicateConfirm(false);
       onClose();
       return;
     } else if (targetType === 'individual') {
@@ -386,7 +449,10 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
       });
     } else {
       // Group target: give points to all students in that group
-      const groupStudents = students.filter((s) => s.group === selectedGroup);
+      let groupStudents = students.filter((s) => s.group === selectedGroup);
+      if (skipIds) {
+        groupStudents = groupStudents.filter((s) => !skipIds.has(s.id));
+      }
       const logsToBatch: (Omit<CompetitionLog, 'id' | 'createdAt'>)[] = [];
       groupStudents.forEach((student) => {
         logsToBatch.push({
@@ -408,7 +474,21 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
       }
     }
 
+    setShowDuplicateConfirm(false);
     onClose();
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customTitle.trim()) return;
+    if (!isEditMode && targetType === 'multiple' && selectedStudentIds.length === 0) return;
+
+    if (scoreType === 'penalty' && duplicateMatches.length > 0 && !showDuplicateConfirm) {
+      setShowDuplicateConfirm(true);
+      return;
+    }
+
+    performSubmit();
   };
 
   // Recent logs of class sorted strictly by event date
@@ -898,6 +978,103 @@ export const AddScoreModal: React.FC<AddScoreModalProps> = ({
               </div>
             )}
           </div>
+
+          {/* Cảnh báo trùng lỗi trừ điểm cùng ngày */}
+          {scoreType === 'penalty' && duplicateMatches.length > 0 && (
+            <div
+              className={`p-4 rounded-2xl border-2 space-y-2.5 animate-fade-in ${
+                showDuplicateConfirm
+                  ? 'bg-rose-50 border-rose-400 text-rose-950 shadow-md'
+                  : 'bg-amber-50 border-amber-300 text-amber-950'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle
+                    className={`w-5 h-5 shrink-0 mt-0.5 ${
+                      showDuplicateConfirm ? 'text-rose-600' : 'text-amber-600'
+                    }`}
+                  />
+                  <div>
+                    <p className="font-black text-xs uppercase tracking-wide">
+                      {showDuplicateConfirm
+                        ? `Cảnh báo nhập nhầm: ${duplicateMatches.length} học sinh đã bị trừ lỗi giống nhau ngày ${formatDateShortVN(date)}!`
+                        : `Cảnh báo trùng lỗi trừ điểm trong ngày ${formatDateShortVN(date)}`}
+                    </p>
+                    <p className="text-[11px] mt-0.5 leading-relaxed opacity-90">
+                      Học sinh sau đây đã có lỗi tương tự trong cùng ngày. Hãy kiểm tra lại để tránh trừ điểm 2 lần:
+                    </p>
+                  </div>
+                </div>
+
+                {!isEditMode && targetType === 'multiple' && !showDuplicateConfirm && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedStudentIds((prev) => prev.filter((id) => !duplicateStudentIdSet.has(id)))
+                    }
+                    className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] whitespace-nowrap cursor-pointer shrink-0 shadow-2xs"
+                  >
+                    Bỏ chọn {duplicateMatches.length} HS trùng
+                  </button>
+                )}
+              </div>
+
+              <ul className="space-y-1 max-h-28 overflow-y-auto pl-1">
+                {duplicateMatches.map((m) => (
+                  <li
+                    key={`${m.studentId}_${m.existingId}`}
+                    className="text-[11px] bg-white/80 border border-amber-200/80 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <strong className="text-slate-900">{m.studentName}</strong>
+                      <span className="text-slate-600"> — Đã có lỗi: </span>
+                      <span className="font-bold text-rose-700">“{m.existingContent}”</span>
+                      {m.existingReporter && (
+                        <span className="text-slate-500"> ({m.existingReporter})</span>
+                      )}
+                    </div>
+                    <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 font-black text-[10px] shrink-0">
+                      -{m.existingPoints}đ
+                    </span>
+                  </li>
+                ))}
+              </ul>
+
+              {showDuplicateConfirm && (
+                <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-rose-200">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDuplicateConfirm(false);
+                      onClose();
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs cursor-pointer shadow-xs"
+                  >
+                    Hủy bỏ (Không lưu vì nhập nhầm)
+                  </button>
+
+                  {!isEditMode && targetType !== 'individual' && nonDuplicateTargetCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => performSubmit(duplicateStudentIdSet)}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs cursor-pointer shadow-xs"
+                    >
+                      Bỏ {duplicateMatches.length} HS trùng, chỉ lưu {nonDuplicateTargetCount} HS mới
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => performSubmit()}
+                    className="px-3 py-2 rounded-xl bg-white hover:bg-rose-50 border border-rose-300 text-rose-800 font-bold text-xs cursor-pointer"
+                  >
+                    Vẫn ghi trừ điểm lần 2 (Không nhầm)
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Footer Submit / Actions */}
           <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-200">

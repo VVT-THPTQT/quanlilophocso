@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { StorageService } from '../../services/storage';
 import { ClassOfficerRole, Violation, Achievement } from '../../types';
@@ -21,6 +21,10 @@ import {
 import { getWeekInfoForDate } from '../../services/weeklyReportService';
 import { MediaUploader } from '../common/MediaUploader';
 import { StudentMultiSelector } from '../common/StudentMultiSelector';
+import {
+  findDuplicateViolationsForStudents,
+  formatDateShortVN,
+} from '../../utils/duplicateViolationDetector';
 
 export type SummaryScope = 'Toàn lớp' | 'Tổ 1' | 'Tổ 2' | 'Tổ 3' | 'Tổ 4';
 
@@ -68,6 +72,7 @@ export const ClassOfficerModal: React.FC<ClassOfficerModalProps> = ({
     updateAchievement,
     violations,
     achievements,
+    competitionLogs,
     currentUser,
     activeRole,
     officerAppointments,
@@ -243,6 +248,53 @@ export const ClassOfficerModal: React.FC<ClassOfficerModalProps> = ({
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedNotice, setSubmittedNotice] = useState(false);
+  const [showDuplicateConfirm, setShowDuplicateConfirm] = useState(false);
+
+  // Reset confirmation prompt when form inputs change
+  useEffect(() => {
+    setShowDuplicateConfirm(false);
+  }, [isOpen, reportType, date, violationType, violationContent, studentId, selectedStudentIds, selectionMode]);
+
+  // Live duplicate violation detection for same student + same day + same violation reason
+  const duplicateMatches = useMemo(() => {
+    if (reportType !== 'violation') return [];
+    const targetStudents =
+      editingReport?.type === 'violation' || selectionMode === 'single'
+        ? students.filter((s) => s.id === studentId)
+        : students.filter((s) => selectedStudentIds.includes(s.id));
+
+    return findDuplicateViolationsForStudents({
+      targetStudents,
+      date,
+      type: violationType,
+      content: violationContent.trim() || violationType,
+      existingViolations: violations || [],
+      existingCompetitionLogs: competitionLogs || [],
+      excludeViolationId: editingReport?.type === 'violation' ? editingReport.id : undefined,
+    });
+  }, [
+    reportType,
+    editingReport,
+    selectionMode,
+    students,
+    studentId,
+    selectedStudentIds,
+    date,
+    violationType,
+    violationContent,
+    violations,
+    competitionLogs,
+  ]);
+
+  const duplicateStudentIdSet = useMemo(
+    () => new Set(duplicateMatches.map((m) => m.studentId)),
+    [duplicateMatches]
+  );
+
+  const nonDuplicateSelectedIds = useMemo(
+    () => selectedStudentIds.filter((id) => !duplicateStudentIdSet.has(id)),
+    [selectedStudentIds, duplicateStudentIdSet]
+  );
 
   const officerRoles: { role: ClassOfficerRole; icon: string }[] = [
     { role: 'Lớp trưởng', icon: '👑' },
@@ -273,9 +325,9 @@ export const ClassOfficerModal: React.FC<ClassOfficerModalProps> = ({
     { label: 'Đạt giải phong trào Thể thao / Văn nghệ (+15đ)', title: 'Thành tích phong trào', pts: 15, level: 'Trường' as const },
   ];
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeSubmit = async (skipStudentIds?: Set<string>) => {
     if (isSubmitting) return;
+    setShowDuplicateConfirm(false);
     setIsSubmitting(true);
 
     try {
@@ -305,13 +357,15 @@ export const ClassOfficerModal: React.FC<ClassOfficerModalProps> = ({
             });
           }
         } else if (selectionMode === 'multiple') {
-          if (selectedStudentIds.length === 0) {
-            alert('Vui lòng chọn ít nhất một học sinh vi phạm!');
+          const idsToSave = skipStudentIds
+            ? selectedStudentIds.filter((sid) => !skipStudentIds.has(sid))
+            : selectedStudentIds;
+          if (idsToSave.length === 0) {
             setIsSubmitting(false);
             return;
           }
           const itemsToBatch: Omit<Violation, 'id' | 'createdAt'>[] = [];
-          selectedStudentIds.forEach((sid) => {
+          idsToSave.forEach((sid) => {
             const st = students.find((s) => s.id === sid);
             if (!st) return;
             itemsToBatch.push({
@@ -508,6 +562,18 @@ export const ClassOfficerModal: React.FC<ClassOfficerModalProps> = ({
         onClose();
       }, 1400);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSubmitting) return;
+
+    if (reportType === 'violation' && duplicateMatches.length > 0 && !showDuplicateConfirm) {
+      setShowDuplicateConfirm(true);
+      return;
+    }
+
+    await executeSubmit();
   };
 
   if (!isOpen) return null;
@@ -1153,6 +1219,100 @@ export const ClassOfficerModal: React.FC<ClassOfficerModalProps> = ({
                     }
                     className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-900 font-medium text-xs outline-none focus:border-blue-500"
                   />
+                </div>
+              </div>
+            )}
+
+            {/* Cảnh báo trùng lỗi vi phạm cùng ngày */}
+            {reportType === 'violation' && duplicateMatches.length > 0 && !showDuplicateConfirm && (
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-extrabold text-xs text-amber-950">
+                        Cảnh báo: Đã có lỗi giống nhau trong ngày {formatDateShortVN(date)}!
+                      </p>
+                      <p className="text-[11px] text-amber-900 mt-0.5">
+                        {duplicateMatches.length === 1
+                          ? 'Học sinh này đã được ghi nhận cùng lỗi trong ngày. Vui lòng kiểm tra để tránh báo cáo trùng 2 lần:'
+                          : `Có ${duplicateMatches.length} học sinh đã được ghi nhận cùng lỗi trong ngày. Vui lòng kiểm tra để tránh báo cáo trùng:`}
+                      </p>
+                    </div>
+                  </div>
+                  {selectionMode === 'multiple' && !editingReport && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedStudentIds((prev) =>
+                          prev.filter((id) => !duplicateStudentIdSet.has(id))
+                        )
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-amber-200/80 hover:bg-amber-300 text-amber-950 font-bold text-[11px] shrink-0 cursor-pointer"
+                    >
+                      Bỏ chọn {duplicateMatches.length} HS trùng
+                    </button>
+                  )}
+                </div>
+                <ul className="space-y-1 text-[11px] bg-white/80 rounded-xl p-2 border border-amber-200 max-h-28 overflow-y-auto">
+                  {duplicateMatches.map((m) => (
+                    <li key={`${m.studentId}-${m.existingId}`} className="text-amber-950">
+                      • <strong>{m.studentName}</strong>: {m.existingContent} (-{m.existingPoints}đ)
+                      {m.existingReporter ? ` • Do ${m.existingReporter}` : ''}
+                      {m.existingStatus ? ` (${m.existingStatus})` : ''}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Hộp xác nhận khi bấm Gửi báo cáo có lỗi trùng cùng ngày */}
+            {reportType === 'violation' && duplicateMatches.length > 0 && showDuplicateConfirm && (
+              <div className="p-4 rounded-2xl bg-rose-50 border-2 border-rose-400 text-rose-950 space-y-2.5 shadow-sm">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-extrabold text-xs sm:text-sm text-rose-900">
+                      Xác nhận tránh báo cáo nhầm 2 lần cùng ngày ({formatDateShortVN(date)})
+                    </p>
+                    <p className="text-[11px] text-rose-800">
+                      Hệ thống phát hiện lỗi vi phạm này đã tồn tại trong ngày cho học sinh bên dưới. Nếu là nhập nhầm, vui lòng bấm <strong>Hủy bỏ</strong>:
+                    </p>
+                    <ul className="space-y-1 text-[11px] bg-white rounded-xl p-2 border border-rose-200 max-h-28 overflow-y-auto">
+                      {duplicateMatches.map((m) => (
+                        <li key={`${m.studentId}-${m.existingId}`}>
+                          • <strong>{m.studentName}</strong>: {m.existingContent} (-{m.existingPoints}đ)
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowDuplicateConfirm(false)}
+                    className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-bold text-xs cursor-pointer"
+                  >
+                    Hủy bỏ (Không gửi vì nhập nhầm)
+                  </button>
+                  {selectionMode === 'multiple' && !editingReport && nonDuplicateSelectedIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => executeSubmit(duplicateStudentIdSet)}
+                      disabled={isSubmitting}
+                      className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs cursor-pointer"
+                    >
+                      Bỏ {duplicateMatches.length} HS trùng, chỉ gửi {nonDuplicateSelectedIds.length} HS mới
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => executeSubmit()}
+                    disabled={isSubmitting}
+                    className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs cursor-pointer"
+                  >
+                    Vẫn gửi thêm lần 2 (Không nhầm)
+                  </button>
                 </div>
               </div>
             )}
