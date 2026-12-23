@@ -834,15 +834,23 @@ export const StorageService = {
   scheduleCloudSync(delayMs = 1500): void {
     if (typeof window === 'undefined') return;
     hasDirtyLocalChanges = true;
-    if (FirebaseSyncService.isQuotaCoolingDown()) {
+    const meta = this.getSyncMeta();
+    const hasPersistentServerBackend =
+      meta.persistent === true &&
+      (meta.storage === 'redis' ||
+        meta.storage === 'vercel-blob' ||
+        meta.storage === 'firebase-rtdb' ||
+        meta.storage === 'disk');
+    // Only skip auto-sync during Firebase quota cooldown when there is NO persistent server backend (e.g. vercel-tmp)
+    if (FirebaseSyncService.isQuotaCoolingDown() && !hasPersistentServerBackend) {
       return;
     }
     if (cloudAutoSyncTimer) {
       clearTimeout(cloudAutoSyncTimer);
     }
-    this.saveSyncMeta({ ...this.getSyncMeta(), status: 'syncing' });
+    this.saveSyncMeta({ ...meta, status: 'syncing' });
     window.dispatchEvent(new Event('so_thi_dua_cloud_syncing'));
-    const effectiveDelay = delayMs === 0 ? 50 : Math.max(1200, delayMs);
+    const effectiveDelay = delayMs === 0 ? 50 : Math.max(1500, delayMs);
     cloudAutoSyncTimer = setTimeout(() => {
       cloudAutoSyncTimer = null;
       this.pushToCloudServer().catch(() => {});
@@ -1453,7 +1461,7 @@ export const StorageService = {
     }
 
     this.addAuditLog('BGH Thêm lớp mới', `BGH đã mở lớp ${newClass.name} (Khối ${newClass.grade}) - GVCN: ${newClass.homeroomTeacher}`);
-    this.pushToCloudServer().catch(() => {});
+    this.scheduleCloudSync(1500);
     return newClass;
   },
   updateClass(updatedClass: ClassInfo): void {
@@ -1484,8 +1492,8 @@ export const StorageService = {
       `BGH đã cập nhật thông tin lớp ${updatedClass.name} - GVCN: ${updatedClass.homeroomTeacher} (SĐT: ${updatedClass.teacherPhone || 'Chưa có'})`
     );
 
-    // 3. Instantly push to Cloud Server
-    this.pushToCloudServer().catch(() => {});
+    // 3. Debounced push to Cloud Server
+    this.scheduleCloudSync(1500);
   },
   async deleteClass(classId: string): Promise<{ success: boolean; message: string }> {
     const classes = this.getAllClasses();
@@ -2217,8 +2225,8 @@ export const StorageService = {
       `Đã ${mode === 'replace' ? 'thay thế' : 'nhập bổ sung'} và lưu ${createdStudents.length} học sinh lớp ${targetNames}. Sĩ số lớp được tự động cập nhật và lưu trữ.`
     );
 
-    // 5. Push immediately to server disk
-    this.pushToCloudServer().catch(() => {});
+    // 5. Debounced push to Cloud Server
+    this.scheduleCloudSync(1500);
 
     return createdStudents;
   },
@@ -2419,8 +2427,8 @@ export const StorageService = {
 
     this.addAuditLog('Xóa học sinh', `Đã xóa học sinh: ${target?.fullName || studentId}`);
 
-    // Immediately push to cloud server to update server state
-    this.pushToCloudServer().catch((err) => console.warn('Cloud sync on delete failed:', err?.message));
+    // Debounced push to cloud server to update server state
+    this.scheduleCloudSync(1500);
   },
 
   deleteStudents(studentIds: string[]): void {
@@ -2484,7 +2492,7 @@ export const StorageService = {
     this.saveOfficerAppointments(appointments);
 
     this.addAuditLog('Xóa nhiều học sinh', `Đã xóa ${studentIds.length} học sinh khỏi lớp`);
-    this.pushToCloudServer().catch((err) => console.warn('Cloud sync on bulk delete failed:', err?.message));
+    this.scheduleCloudSync(1500);
   },
 
   // Class Officer Appointments & Role Management
@@ -5051,8 +5059,8 @@ export const StorageService = {
     });
 
     this.saveAccounts(updated);
-    // Trigger immediate background push to server
-    this.pushToCloudServer().catch(() => {});
+    // Trigger debounced background push to server
+    this.scheduleCloudSync(1500);
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('so_thi_dua_storage_synced'));
@@ -5100,8 +5108,8 @@ export const StorageService = {
     });
 
     this.saveAccounts(updated);
-    // Trigger immediate background push to server
-    this.pushToCloudServer().catch(() => {});
+    // Trigger debounced background push to server
+    this.scheduleCloudSync(1500);
 
     const roleName = options.targetRole === 'BGH' ? 'Ban Giám Hiệu' : options.targetRole === 'BCH' ? 'BCH Đoàn Trường' : 'Giáo viên chủ nhiệm';
     this.addAuditLog(
@@ -5145,7 +5153,7 @@ export const StorageService = {
     }
 
     this.addAuditLog('Tạo tài khoản mới', `Đã tạo tài khoản: ${newAcc.username} (${newAcc.fullName}) - Quyền: ${newAcc.role}`, operator, 'ADMIN');
-    this.pushToCloudServer().catch(() => {});
+    this.scheduleCloudSync(1500);
     return newAcc;
   },
 
@@ -5310,7 +5318,7 @@ export const StorageService = {
       operator,
       'ADMIN'
     );
-    this.pushToCloudServer().catch(() => {});
+    this.scheduleCloudSync(1500);
     return true;
   },
 
@@ -5332,7 +5340,7 @@ export const StorageService = {
       operator,
       'ADMIN'
     );
-    this.pushToCloudServer().catch(() => {});
+    this.scheduleCloudSync(1500);
   },
 
   // Teachers (GVCN & Bộ Môn) Management
@@ -5440,8 +5448,8 @@ export const StorageService = {
       'BGH'
     );
 
-    // Auto push to server
-    this.pushToCloudServer().catch(() => {});
+    // Auto push to server (debounced)
+    this.scheduleCloudSync(1500);
 
     return newTeacher;
   },
@@ -5551,7 +5559,7 @@ export const StorageService = {
       operator,
       'BGH'
     );
-    this.pushToCloudServer().catch(() => {});
+    this.scheduleCloudSync(1500);
     return { addedCount, updatedCount, teachers: currentTeachers };
   },
 
@@ -5632,7 +5640,7 @@ export const StorageService = {
       }).catch((e) => console.warn('Lỗi gọi admin-update-gvcn:', e));
     } catch (e) {}
 
-    this.pushToCloudServer().catch(() => {});
+    this.scheduleCloudSync(1500);
   },
 
   // Cho phép GVCN tự cập nhật thông tin cá nhân và lưu vĩnh viễn trên máy chủ
@@ -5769,7 +5777,7 @@ export const StorageService = {
       'BGH'
     );
 
-    this.pushToCloudServer().catch(() => {});
+    this.scheduleCloudSync(1500);
   },
 
   // Class Subject Teachers (Giáo viên bộ môn từng lớp chủ nhiệm)
@@ -5824,7 +5832,7 @@ export const StorageService = {
       operator,
       'BGH'
     );
-    this.pushToCloudServer().catch(() => {});
+    this.scheduleCloudSync(1500);
     return newRecord;
   },
 
@@ -5838,7 +5846,7 @@ export const StorageService = {
       operator,
       'BGH'
     );
-    this.pushToCloudServer().catch(() => {});
+    this.scheduleCloudSync(1500);
   },
 
   // Phân công hoặc thay thế giáo viên bộ môn hàng loạt giữa các lớp hoặc từng khối lớp
@@ -5917,7 +5925,7 @@ export const StorageService = {
       operator,
       'BGH'
     );
-    this.pushToCloudServer().catch(() => {});
+    this.scheduleCloudSync(1500);
     return { count: newAssignments.length, updatedClasses };
   },
 
@@ -5983,7 +5991,7 @@ export const StorageService = {
         operator,
         'BGH'
       );
-      this.pushToCloudServer().catch(() => {});
+      this.scheduleCloudSync(1500);
     }
 
     return { count };
@@ -6002,7 +6010,7 @@ export const StorageService = {
         'BGH'
       );
     }
-    this.pushToCloudServer().catch(() => {});
+    this.scheduleCloudSync(1500);
   },
 
   initDefaultSubjectTeachersForClass(classId: string, className: string, forceReset = false): ClassSubjectTeacher[] {
@@ -6069,7 +6077,7 @@ export const StorageService = {
       operator,
       'BGH'
     );
-    this.pushToCloudServer().catch(() => {});
+    this.scheduleCloudSync(1500);
     return copied;
   },
 
@@ -7893,7 +7901,7 @@ export const StorageService = {
       if (data.officerAppointments) setItem(STORAGE_KEYS.OFFICER_APPOINTMENTS, data.officerAppointments);
       
       this.addAuditLog('Phục hồi dữ liệu', 'Phục hồi toàn bộ cơ sở dữ liệu từ file sao lưu JSON');
-      this.pushToCloudServer().catch(() => {});
+      this.scheduleCloudSync(500);
       return true;
     } catch (e) {
       console.error('Import database failed:', e);

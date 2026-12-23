@@ -181,4 +181,6 @@ if (typeof window !== 'undefined') {
   testConnection();
 }
 
+export const FIRESTORE_QUOTA_CONSOLE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
+
 export { firebaseConfig };

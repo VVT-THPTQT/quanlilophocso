@@ -101,19 +101,17 @@ export const Header: React.FC<HeaderProps> = ({ onOpenNotifications, onOpenMobil
     };
   }, []);
 
-  const handleHeaderSync = async () => {
-    setIsHeaderSyncing(true);
+  const handleHeaderSync = () => {
+    setSyncMeta(StorageService.getSyncMeta());
     setIsSyncModalOpen(true);
-    try {
-      await syncCloudNow();
-    } catch {
-      // handled inside AppContext
-    } finally {
-      setSyncMeta(StorageService.getSyncMeta());
-      setIsHeaderSyncing(false);
-    }
   };
 
+  const isServerCloudPersistent = Boolean(
+    syncMeta.persistent === true &&
+      (syncMeta.storage === 'redis' ||
+        syncMeta.storage === 'vercel-blob' ||
+        syncMeta.storage === 'firebase-rtdb')
+  );
   const isFirebaseLive = Boolean(firebaseSyncStatus?.connected && firebaseSyncStatus?.isAuthorized);
   const friendlyFirebaseError = firebaseSyncStatus?.error
     ? formatFriendlyFirestoreError(firebaseSyncStatus.error)
@@ -122,6 +120,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenNotifications, onOpenMobil
   const serverSaveState: 'saving' | 'saved' | 'warning' | 'error' | 'idle' = (() => {
     if (isOffline) return 'error';
     if (isHeaderSyncing || cloudSyncStatus === 'syncing' || firebaseSyncStatus?.syncing) return 'saving';
+    if (isServerCloudPersistent) return 'saved';
     if (firebaseSyncStatus?.quotaExceeded) return 'warning';
     if (isFirebaseLive && !friendlyFirebaseError) return 'saved';
     if (syncMeta.persistent === false || syncMeta.storage === 'vercel-tmp') return 'warning';
@@ -162,11 +161,19 @@ export const Header: React.FC<HeaderProps> = ({ onOpenNotifications, onOpenMobil
         };
       case 'saved':
         return {
-          label: isFirebaseLive ? 'Cloud Sync' : 'Đã lưu server',
+          label: isServerCloudPersistent || isFirebaseLive ? 'Cloud Sync' : 'Đã lưu server',
           dotClass: 'bg-emerald-500',
           btnClass: 'bg-emerald-50/70 text-emerald-800 border-emerald-200 hover:bg-emerald-100/70',
-          tooltip: isFirebaseLive
-            ? `Đã kết nối Firebase Cloud (${firebaseSyncStatus.userEmail}) • Đồng bộ theo nhu cầu & bộ nhớ đệm${
+          tooltip: isServerCloudPersistent
+            ? `Đang đồng bộ đa thiết bị trên Vercel (${
+                syncMeta.storage === 'redis'
+                  ? 'Upstash Redis'
+                  : syncMeta.storage === 'vercel-blob'
+                  ? 'Vercel Blob'
+                  : 'Cloud DB'
+              })${formattedLastSaved ? ` • Cập nhật lúc ${formattedLastSaved}` : ''}`
+            : isFirebaseLive
+            ? `Đã kết nối Firebase Cloud (${firebaseSyncStatus.userEmail}) • Đã nén dữ liệu tiết kiệm hạn mức${
                 formattedLastSaved ? ` • Cập nhật lúc ${formattedLastSaved}` : ''
               }`
             : formattedLastSaved

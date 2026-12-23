@@ -539,8 +539,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
     const unsubFirebaseStatus = FirebaseSyncService.subscribeStatus((st) => {
       setFirebaseSyncStatus(st);
+      const meta = StorageService.getSyncMeta();
+      const hasPersistentServer =
+        meta.persistent === true &&
+        (meta.storage === 'redis' ||
+          meta.storage === 'vercel-blob' ||
+          meta.storage === 'firebase-rtdb' ||
+          meta.storage === 'disk');
       if (st.quotaExceeded || st.error) {
-        setCloudSyncStatus('error');
+        // Keep synced status green if Vercel persistent server storage (Redis/Blob) is active
+        setCloudSyncStatus(hasPersistentServer ? 'synced' : 'error');
       } else if (st.connected && st.isAuthorized) {
         setCloudSyncStatus(st.syncing ? 'syncing' : 'synced');
         if (st.lastSyncedAt) setLastSyncedTime(st.lastSyncedAt);
@@ -548,24 +556,77 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     const unsubFirebaseAuth = FirebaseSyncService.subscribeAuth();
 
-    // 3. One-time initial background sync with server only when Firebase cache isn't already active
-    if (!FirebaseSyncService.isActive()) {
-      StorageService.syncWithCloudServer()
-        .then((res) => {
-          refreshAllData();
-          if (res.success) {
-            setCloudSyncStatus(res.persistent === false ? 'error' : 'synced');
-            setLastSyncedTime(new Date().toISOString());
-          } else {
-            setCloudSyncStatus('idle');
-          }
-        })
-        .catch(() => {
-          setCloudSyncStatus('idle');
-        });
-    }
+    // 3. Initial sync with Vercel / Node server backend (always runs once to detect persistent Redis/Blob/Disk storage)
+    let lastKnownServerTs = 0;
+    let serverHasPersistentBackend = false;
 
-    // Cross-tab and local mutation listeners (NO background polling loops or focus/visibility Firestore storms)
+    StorageService.syncWithCloudServer()
+      .then((res) => {
+        refreshAllData();
+        const isServerPersistent =
+          res.success &&
+          res.persistent !== false &&
+          res.storage !== 'vercel-tmp';
+        serverHasPersistentBackend = isServerPersistent;
+        if (isServerPersistent) {
+          setCloudSyncStatus('synced');
+          setLastSyncedTime(new Date().toISOString());
+        } else if (!FirebaseSyncService.isActive()) {
+          setCloudSyncStatus(res.persistent === false ? 'error' : 'idle');
+        }
+      })
+      .catch(() => {
+        if (!FirebaseSyncService.isActive()) {
+          setCloudSyncStatus('idle');
+        }
+      });
+
+    // 3b. Lightweight cross-device auto-pull ONLY when server persistent storage (Redis/Blob/Disk) is active.
+    // NEVER calls Firestore — uses tiny 60-byte /api/sync/check endpoint every 20s while tab is visible.
+    const checkServerForUpdates = async () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (StorageService.hasPendingLocalChanges()) return;
+      try {
+        const res = await fetch(`/api/sync/check?t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const info = await res.json();
+        const isPersistent =
+          info?.persistent === true &&
+          info?.storage &&
+          info.storage !== 'vercel-tmp';
+        serverHasPersistentBackend = isPersistent;
+        if (!isPersistent) return;
+
+        const remoteTs = Number(info?.timestamp || 0);
+        if (remoteTs > 0 && lastKnownServerTs > 0 && remoteTs > lastKnownServerTs) {
+          const pullRes = await StorageService.syncWithCloudServer();
+          if (pullRes.success) {
+            lastKnownServerTs = remoteTs;
+            refreshAllData();
+            setCloudSyncStatus('synced');
+            setLastSyncedTime(info.lastUpdated || new Date().toISOString());
+          }
+        } else if (remoteTs > 0 && lastKnownServerTs === 0) {
+          lastKnownServerTs = remoteTs;
+        }
+      } catch {
+        // ignore transient network glitches
+      }
+    };
+
+    const serverCheckInterval = window.setInterval(() => {
+      if (serverHasPersistentBackend) {
+        checkServerForUpdates().catch(() => {});
+      }
+    }, 20000);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && serverHasPersistentBackend) {
+        checkServerForUpdates().catch(() => {});
+      }
+    };
+
+    // Cross-tab and local mutation listeners (NO background Firestore polling storms)
     const handleStorageChange = () => {
       refreshAllData();
     };
@@ -584,8 +645,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const handleOnline = () => {
-      if (StorageService.hasPendingLocalChanges() && !FirebaseSyncService.isQuotaCoolingDown()) {
+      if (StorageService.hasPendingLocalChanges()) {
         StorageService.scheduleCloudSync(1500);
+      } else if (serverHasPersistentBackend) {
+        checkServerForUpdates().catch(() => {});
       }
     };
 
@@ -594,7 +657,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const handleLocalMutation = () => {
-      if (FirebaseSyncService.isQuotaCoolingDown()) return;
+      if (FirebaseSyncService.isQuotaCoolingDown() && !serverHasPersistentBackend) return;
       setCloudSyncStatus('syncing');
       StorageService.scheduleCloudSync(1500);
     };
@@ -606,8 +669,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     window.addEventListener('so_thi_dua_local_mutation', handleLocalMutation);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      window.clearInterval(serverCheckInterval);
       window.removeEventListener('storage', handleStorageChange);
       window.removeEventListener('so_thi_dua_storage_synced', handleStorageChange);
       window.removeEventListener('so_thi_dua_cloud_syncing', handleCloudSyncing);
@@ -615,6 +680,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.removeEventListener('so_thi_dua_local_mutation', handleLocalMutation);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       unsubFirebaseStatus();
       unsubFirebaseAuth();
     };
@@ -1728,16 +1794,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   };
 
-  // Cloud Sync Service (Explicit on-demand sync when user clicks "Đồng bộ")
+  // Cloud Sync Service (Hybrid: tries persistent Vercel/Node backend + compact Firebase Firestore)
   const syncCloudNow = useCallback(async (): Promise<{ success: boolean; message: string }> => {
     setCloudSyncStatus('syncing');
     try {
-      // 0. If Firebase Firestore multi-device sync is connected, run bounded on-demand push + pull
+      let firebaseErrorMsg: string | null = null;
+
+      // 1. If Firebase Firestore is connected, attempt compact compressed shard sync
       if (FirebaseSyncService.isActive()) {
         const activeClassId = StorageService.getClassInfo()?.id || 'cls-11a2';
         const fbRes = await FirebaseSyncService.syncManually(activeClassId);
         refreshAllData();
         if (fbRes.success) {
+          // Also mirror quietly to server backend if persistent Redis/Blob is connected
+          StorageService.pushToCloudServer().catch(() => {});
           const timeStr = fbRes.timestamp || new Date().toISOString();
           setCloudSyncStatus('synced');
           setLastSyncedTime(timeStr);
@@ -1746,32 +1816,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             message: fbRes.message,
           };
         }
-        setCloudSyncStatus('error');
-        return {
-          success: false,
-          message: formatFriendlyFirestoreError(fbRes.message),
-        };
+        firebaseErrorMsg = formatFriendlyFirestoreError(fbRes.message);
       }
 
-      // 1. Fallback to server API when Firebase Google Cloud is not signed in
+      // 2. Sync via Server API (Upstash Redis / Vercel Blob / Firebase RTDB / Node Disk)
+      // Automatically rescues sync even if Firebase free daily quota is temporarily exhausted!
       const pushRes = await StorageService.pushToCloudServer();
       const pullRes = await StorageService.syncWithCloudServer();
       refreshAllData();
-      const isPersistent = pushRes.persistent !== false && pullRes.persistent !== false;
-      setCloudSyncStatus(isPersistent ? 'synced' : 'error');
-      const timeStr = pushRes.timestamp || new Date().toISOString();
-      setLastSyncedTime(timeStr);
-      if (!isPersistent) {
+      const isServerPersistent =
+        pushRes.success &&
+        pushRes.persistent !== false &&
+        pullRes.persistent !== false &&
+        pushRes.storage !== 'vercel-tmp';
+
+      if (isServerPersistent) {
+        const timeStr = pushRes.timestamp || new Date().toISOString();
+        setCloudSyncStatus('synced');
+        setLastSyncedTime(timeStr);
+        const backendLabel =
+          pushRes.storage === 'redis'
+            ? 'Upstash Redis / Vercel KV'
+            : pushRes.storage === 'vercel-blob'
+            ? 'Vercel Blob'
+            : pushRes.storage === 'firebase-rtdb'
+            ? 'Firebase Realtime DB'
+            : 'Máy chủ đám mây';
         return {
-          success: false,
-          message:
-            pushRes.warning ||
-            'Hãy nhấn "Đăng nhập Google" để bật đồng bộ đa thiết bị qua Firebase Firestore!',
+          success: true,
+          message: `Đã đồng bộ đa thiết bị thành công qua ${backendLabel}!`,
         };
       }
+
+      setCloudSyncStatus('error');
       return {
-        success: true,
-        message: 'Dữ liệu toàn trường (Lớp, GVCN, Học sinh, Điểm cộng/trừ, Điểm danh) đã đồng bộ thành công lên đám mây!',
+        success: false,
+        message:
+          firebaseErrorMsg ||
+          pushRes.warning ||
+          'Trên Vercel cần kết nối Upstash Redis / Vercel Blob (hoặc đăng nhập Google Firebase) để đồng bộ đa thiết bị.',
       };
     } catch (err: any) {
       setCloudSyncStatus('error');

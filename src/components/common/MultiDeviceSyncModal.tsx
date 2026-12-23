@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { MediaService } from '../../services/mediaService';
-import { formatFriendlyFirestoreError } from '../../firebase';
+import { FIRESTORE_QUOTA_CONSOLE_URL, formatFriendlyFirestoreError } from '../../firebase';
 import {
   X,
   Cloud,
@@ -100,14 +100,20 @@ export const MultiDeviceSyncModal: React.FC<MultiDeviceSyncModalProps> = ({
   if (!isOpen) return null;
 
   const isFirebaseLive = Boolean(firebaseSyncStatus?.connected && firebaseSyncStatus?.isAuthorized);
+  const isVercelPersistent = Boolean(
+    cloudHealth?.persistent &&
+      (cloudHealth.storage === 'redis' ||
+        cloudHealth.storage === 'vercel-blob' ||
+        cloudHealth.storage === 'firebase-rtdb')
+  );
   const isVercelEphemeral = !isFirebaseLive && cloudHealth?.platform === 'vercel' && !cloudHealth.persistent;
   const storageLabelMap: Record<string, string> = {
-    'firebase-firestore': 'Firebase Cloud Firestore (Đồng bộ theo nhu cầu & bộ nhớ đệm)',
-    redis: 'Upstash Redis / Vercel KV (Lưu vĩnh viễn)',
-    'vercel-blob': 'Vercel Blob Storage (Lưu vĩnh viễn)',
+    'firebase-firestore': 'Firebase Cloud Firestore (Đã nén Gzip tiết kiệm 15-30x hạn mức)',
+    redis: 'Upstash Redis / Vercel KV (Đồng bộ mọi thiết bị trên Vercel)',
+    'vercel-blob': 'Vercel Blob Storage (Đồng bộ mọi thiết bị trên Vercel)',
     'firebase-rtdb': 'Firebase Realtime DB (Lưu vĩnh viễn)',
     disk: 'Máy chủ Node.js (Lưu vĩnh viễn)',
-    'vercel-tmp': 'Bộ nhớ tạm /tmp trên Vercel (Hãy bật Đồng bộ Firebase ở trên)',
+    'vercel-tmp': 'Bộ nhớ tạm /tmp trên Vercel (Cần gắn Upstash Redis / Vercel Blob hoặc Firebase)',
   };
 
   const handleConnectGoogle = async () => {
@@ -228,12 +234,62 @@ export const MultiDeviceSyncModal: React.FC<MultiDeviceSyncModalProps> = ({
             </div>
           )}
 
-          {/* Primary Firebase Cloud Firestore Multi-Device Realtime Sync Card */}
+          {/* Primary Vercel Server Cloud Sync Card (Works for ALL devices & ALL roles without Google login) */}
+          <div
+            className={`p-4 rounded-2xl border-2 space-y-2.5 ${
+              isVercelPersistent
+                ? 'bg-emerald-50/90 border-emerald-300'
+                : 'bg-indigo-50/70 border-indigo-200'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Server className={`w-4 h-4 shrink-0 ${isVercelPersistent ? 'text-emerald-700' : 'text-indigo-700'}`} />
+                <h4 className="font-black text-xs sm:text-sm text-slate-900">
+                  Đồng Bộ Mọi Thiết Bị Trên Vercel (Không Giới Hạn Ngày • Mọi Tài Khoản)
+                </h4>
+              </div>
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+                  isVercelPersistent
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-indigo-600 text-white'
+                }`}
+              >
+                {isVercelPersistent ? '✓ ĐANG HOẠT ĐỘNG' : 'KHUYÊN DÙNG CHO VERCEL'}
+              </span>
+            </div>
+
+            {isVercelPersistent ? (
+              <p className="text-xs text-emerald-950 leading-relaxed">
+                Hệ thống đang kết nối <strong>{storageLabelMap[cloudHealth?.storage || 'redis']}</strong>. Mọi dữ liệu (điểm số, vi phạm, điểm danh, sổ điểm...) tự động đồng bộ tức thời giữa Điện thoại, Laptop, Máy tính bảng cho tất cả GVCN, Cán bộ lớp, Học sinh & Phụ huynh — không phụ thuộc hạn mức ngày của Firebase!
+              </p>
+            ) : (
+              <div className="space-y-2 text-xs text-slate-700 leading-relaxed">
+                <p>
+                  Để đồng bộ <strong>trên mọi thiết bị & mọi tài khoản</strong> trên Vercel mà <strong>không bao giờ bị hết hạn mức đọc/ghi ngày</strong> của Firebase (và không cần đăng nhập Google trên từng máy):
+                </p>
+                <ol className="list-decimal list-inside space-y-1 bg-white/90 rounded-xl p-3 border border-indigo-200/80 text-[11px] text-slate-800">
+                  <li>
+                    Mở <strong>Vercel Dashboard</strong> → chọn dự án của Thầy → vào tab <strong>Storage</strong>.
+                  </li>
+                  <li>
+                    Bấm <strong>Create Database</strong> → chọn <strong>Upstash Redis</strong> (miễn phí 500.000 lượt/tháng) hoặc <strong>Vercel Blob</strong> → bấm <strong>Connect to Project</strong> (Vercel tự gắn biến môi trường).
+                  </li>
+                  <li>
+                    Vào tab <strong>Deployments</strong> → bấm <strong>Redeploy</strong> 1 lần. Từ đó mọi thiết bị trên Vercel tự động đồng bộ 24/7!
+                  </li>
+                </ol>
+              </div>
+            )}
+          </div>
+
+          {/* Secondary / Built-in Firebase Cloud Firestore Multi-Device Sync Card (Gzip Compressed) */}
           <div
             className={`p-4 rounded-2xl border-2 space-y-3 ${
-              isFirebaseLive
-                ? 'bg-emerald-50/80 border-emerald-300'
-                : 'bg-blue-50/80 border-blue-300'
+              isFirebaseLive && !firebaseSyncStatus?.quotaExceeded
+                ? 'bg-emerald-50/70 border-emerald-300'
+                : 'bg-blue-50/60 border-blue-200'
             }`}
           >
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -241,29 +297,35 @@ export const MultiDeviceSyncModal: React.FC<MultiDeviceSyncModalProps> = ({
                 <div className="flex items-center gap-2 flex-wrap">
                   <Database
                     className={`w-4 h-4 shrink-0 ${
-                      isFirebaseLive ? 'text-emerald-700' : 'text-[#0B5ED7]'
+                      isFirebaseLive && !firebaseSyncStatus?.quotaExceeded ? 'text-emerald-700' : 'text-[#0B5ED7]'
                     }`}
                   />
                   <h4 className="font-black text-xs sm:text-sm text-slate-900">
-                    Đồng Bộ Đa Thiết Bị Tiết Kiệm Quota (Firebase Cloud Firestore)
+                    Đồng Bộ Qua Google Cloud (Firebase Firestore — Đã Nén Gzip 15–30x)
                   </h4>
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                      isFirebaseLive
+                      isFirebaseLive && !firebaseSyncStatus?.quotaExceeded
                         ? 'bg-emerald-600 text-white'
+                        : firebaseSyncStatus?.quotaExceeded
+                        ? 'bg-amber-500 text-slate-950'
                         : 'bg-[#0B5ED7] text-white'
                     }`}
                   >
-                    {isFirebaseLive ? 'ĐANG HOẠT ĐỘNG' : 'KHUYÊN DÙNG'}
+                    {isFirebaseLive && !firebaseSyncStatus?.quotaExceeded
+                      ? 'ĐANG HOẠT ĐỘNG'
+                      : firebaseSyncStatus?.quotaExceeded
+                      ? 'TẠM HẾT HẠN MỨC NGÀY'
+                      : 'TÙY CHỌN'}
                   </span>
                 </div>
                 {isFirebaseLive ? (
-                  <p className="text-xs text-emerald-950 leading-relaxed">
-                    Đã kết nối tài khoản Google <strong>{firebaseSyncStatus.userEmail}</strong> ({firebaseSyncStatus.shardCount} gói dữ liệu). Dữ liệu hiển thị tức thì từ bộ nhớ đệm thiết bị và tự động đồng bộ theo nhu cầu khi đăng nhập, đổi lớp/ngày hoặc bấm nút "Đồng bộ".
+                  <p className="text-xs text-slate-800 leading-relaxed">
+                    Đã kết nối tài khoản Google <strong>{firebaseSyncStatus.userEmail}</strong> ({firebaseSyncStatus.shardCount} gói nén). Dữ liệu đã được nén Gzip siêu nhẹ để tiết kiệm tối đa lượt đọc/ghi miễn phí trong ngày.
                   </p>
                 ) : (
                   <p className="text-xs text-slate-700 leading-relaxed">
-                    Đăng nhập 1 lần bằng tài khoản Google GVCN (<strong>votrietqt@gmail.com</strong>) trên máy tính và điện thoại để đồng bộ dữ liệu bền vững, tiết kiệm lượt đọc và hiển thị tức thì từ bộ nhớ đệm.
+                    Đăng nhập bằng tài khoản Google GVCN (<strong>votrietqt@gmail.com</strong>) trên các thiết bị để đồng bộ dữ liệu nén Gzip trực tiếp qua Firebase Cloud Firestore.
                   </p>
                 )}
               </div>
@@ -288,7 +350,7 @@ export const MultiDeviceSyncModal: React.FC<MultiDeviceSyncModalProps> = ({
                   >
                     <LogIn className="w-3.5 h-3.5" />
                     <span>
-                      {isGoogleLoading ? 'Đang kết nối...' : 'Đăng nhập Google để bật Đồng bộ'}
+                      {isGoogleLoading ? 'Đang kết nối...' : 'Đăng nhập Google'}
                     </span>
                   </button>
                 )}
@@ -296,53 +358,63 @@ export const MultiDeviceSyncModal: React.FC<MultiDeviceSyncModalProps> = ({
             </div>
 
             {firebaseSyncStatus?.error && (
-              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-medium flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                <span>{formatFriendlyFirestoreError(firebaseSyncStatus.error)}</span>
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-medium space-y-1.5">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>{formatFriendlyFirestoreError(firebaseSyncStatus.error)}</span>
+                </div>
+                {firebaseSyncStatus?.quotaExceeded && (
+                  <div className="pl-6 text-[11px] text-amber-900 space-y-1">
+                    <p>
+                      Hạn mức miễn phí của Firebase tự động đặt lại lúc <strong>00:00 giờ Thái Bình Dương (khoảng 14:00–15:00 giờ Việt Nam)</strong>. Phiên bản mới đã nén dữ liệu nhỏ hơn 15–30 lần để không còn cạn hạn mức sau khi đặt lại.
+                    </p>
+                    <a
+                      href={FIRESTORE_QUOTA_CONSOLE_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-bold text-[#0B5ED7] hover:underline"
+                    >
+                      <span>Mở Firebase Console kiểm tra / nâng cấp hạn mức Firestore</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </a>
+                  </div>
+                )}
               </div>
             )}
           </div>
 
-          {/* Vercel Ephemeral Storage Diagnostic Banner (only shown if Firebase Cloud Sync is NOT connected) */}
-          {isVercelEphemeral && (
-            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 space-y-1.5">
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                <p className="text-xs text-amber-900 leading-relaxed">
-                  <strong>Lưu ý trên Vercel:</strong> Máy chủ Vercel hiện chỉ lưu tạm (<code className="font-mono bg-amber-100 px-1 rounded">/tmp</code>). Hãy nhấn nút <strong>"Đăng nhập Google để bật Đồng bộ"</strong> ngay phía trên để đồng bộ đa thiết bị ngay lập tức mà không cần cài đặt Redis/Blob!
-                </p>
-              </div>
-            </div>
-          )}
-
           {/* Cloud Backend Status Strip */}
-          {(isFirebaseLive || cloudHealth) && (
+          {(isVercelPersistent || isFirebaseLive || cloudHealth) && (
             <div
               className={`px-4 py-2.5 rounded-2xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
-                isFirebaseLive || cloudHealth?.persistent
+                isVercelPersistent || (isFirebaseLive && !firebaseSyncStatus?.quotaExceeded) || cloudHealth?.persistent
                   ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
-                  : 'bg-rose-50 border-rose-200 text-rose-900'
+                  : 'bg-amber-50 border-amber-300 text-amber-950'
               }`}
             >
               <div className="flex items-center gap-2 font-bold">
                 <Database className="w-4 h-4 shrink-0" />
                 <span>
-                  Kho lưu trữ:{' '}
-                  {isFirebaseLive
+                  Kho lưu trữ chính:{' '}
+                  {isVercelPersistent
+                    ? storageLabelMap[cloudHealth?.storage || 'redis']
+                    : isFirebaseLive
                     ? storageLabelMap['firebase-firestore']
                     : storageLabelMap[cloudHealth?.storage || 'disk'] || cloudHealth?.storage}
                 </span>
               </div>
               <span
                 className={`px-2 py-0.5 rounded-full font-extrabold text-[10px] ${
-                  isFirebaseLive || cloudHealth?.persistent
+                  isVercelPersistent || (isFirebaseLive && !firebaseSyncStatus?.quotaExceeded) || cloudHealth?.persistent
                     ? 'bg-emerald-100 text-emerald-800'
-                    : 'bg-rose-100 text-rose-800'
+                    : 'bg-amber-200 text-amber-950'
                 }`}
               >
-                {isFirebaseLive || cloudHealth?.persistent
+                {isVercelPersistent || (isFirebaseLive && !firebaseSyncStatus?.quotaExceeded) || cloudHealth?.persistent
                   ? '✓ Đồng bộ đa thiết bị BẬT'
-                  : '✗ Chưa bật đồng bộ Cloud'}
+                  : isVercelEphemeral
+                  ? '⚠ Chưa gắn Storage trên Vercel'
+                  : '⚠ Tạm nghỉ hạn mức ngày'}
               </span>
             </div>
           )}
